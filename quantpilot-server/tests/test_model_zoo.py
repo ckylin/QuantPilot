@@ -166,12 +166,12 @@ def test_prompt_catalog_contains_models():
 # ---- 基准评测 --------------------------------------------------------------
 
 class FakeRunner(ModelRunner):
-    def __init__(self, ic=0.03, icstd=0.06, seconds=10):
-        self.ic, self.icstd, self.seconds = ic, icstd, seconds
+    def __init__(self, ic=0.03, icstd=0.06, seconds=10, n_samples=60):
+        self.ic, self.icstd, self.seconds, self.n_samples = ic, icstd, seconds, n_samples
 
     def run(self, model_id, dataset_ref, params=None):
         return ModelPerformance(ic_mean=self.ic, ic_std=self.icstd,
-                                fit_seconds=self.seconds)
+                                fit_seconds=self.seconds, n_samples=self.n_samples)
 
 
 def test_benchmark_promotes_passing_model(registry):
@@ -202,4 +202,4 @@ def test_benchmark_deprecates_failing_active_model(registry):
 def test_benchmark_rank(registry):
     b = Benchmark(registry, FakeRunner())
     ranked = b.rank()
-    assert ranked[0][0] == "lgbm"  # ICIR 0.55 最高
+    assert ranked[0][0] == "lgbm"  # 先验 ICIR 0.50 最高（未经实测，仅用于排序）

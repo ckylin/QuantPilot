@@ -13,6 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 ModelCategory = Literal["gbdt", "linear", "ensemble", "deep_learning", "custom"]
 ModelStatus = Literal["beta", "active", "deprecated"]
+# prior       = 经验先验（人工填写，未经本机基准评测，只用于排序与兜底）
+# benchmarked = 本机基准评测产出（可追溯到数据集/参数/时间）
+PerformanceSource = Literal["prior", "benchmarked"]
 
 
 class _StrictModel(BaseModel):
@@ -20,7 +23,15 @@ class _StrictModel(BaseModel):
 
 
 class ModelPerformance(_StrictModel):
-    """模型在统一基准上的绩效画像 —— 判断"好模型"的客观依据。"""
+    """模型在统一基准上的绩效画像 —— 判断"好模型"的客观依据。
+
+    ``source`` 是硬约束，不是注释：
+      * ``prior``       人工填的经验值，只表达"哪个模型大概率更好"，禁止当作实测。
+      * ``benchmarked`` 由 ``Benchmark`` 真实评测写入，必须带 IC/ICstd 与评测戳。
+
+    之所以把这个区分做进契约，是因为一旦区分只存在于注释里，代码和 UI 就会把
+    先验当实测播出去（历史问题：prompt 里曾出现 IC=+0.041 这种三位小数的"实测"）。
+    """
 
     ic_mean: float | None = Field(default=None, ge=-1, le=1)
     ic_std: float | None = Field(default=None, ge=0)
@@ -30,14 +41,46 @@ class ModelPerformance(_StrictModel):
     sharpe: float | None = None
     max_drawdown: float | None = None
     fit_seconds: float | None = Field(default=None, ge=0)  # 训练耗时（资源成本）
+    n_samples: int | None = Field(default=None, ge=0)      # IC 观测截面数（交易日数）
     benchmark: str | None = None      # 评测用的数据集引用
     evaluated_at: datetime | None = None
+    source: PerformanceSource = "prior"
 
     @model_validator(mode="after")
     def _derive_ir(self) -> ModelPerformance:
         if self.ir is None and self.ic_mean is not None and self.ic_std:
             self.ir = self.ic_mean / self.ic_std
         return self
+
+    @model_validator(mode="after")
+    def _benchmarked_must_carry_numbers(self) -> ModelPerformance:
+        """实测值必须自证：没有 IC/ICstd 就不许标 benchmarked。
+
+        防的是"跑失败了还写个实测标签"这种最难查的假账。
+        """
+        if self.source == "benchmarked":
+            if self.ic_mean is None:
+                raise ValueError("benchmarked 绩效必须带 ic_mean")
+            if not self.ic_std:
+                raise ValueError("benchmarked 绩效必须带非零 ic_std（否则无法计算 ICIR）")
+            if self.evaluated_at is None:
+                raise ValueError("benchmarked 绩效必须带 evaluated_at")
+        return self
+
+    @property
+    def measured(self) -> bool:
+        return self.source == "benchmarked"
+
+    @property
+    def label(self) -> str:
+        """给人看的一行绩效描述：先验用约等号，实测用等号并带样本数。"""
+        if self.ic_mean is None:
+            return "待评测"
+        ir = f"{self.ir:.2f}" if self.ir is not None else "n/a"
+        if self.measured:
+            n = f" · N={self.n_samples}" if self.n_samples else ""
+            return f"IC={self.ic_mean:+.3f} ICIR={ir}（实测{n}）"
+        return f"IC≈{self.ic_mean:+.2f} ICIR≈{ir}（先验）"
 
 
 class ModelSpec(_StrictModel):

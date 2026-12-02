@@ -134,8 +134,14 @@ def _sample_non_finite(provider: Path, limit: int = 5) -> int:
 
 def check_qlib(provider_uri: str | Path, manifest: dict | None = None,
                today: date | None = None,
-               warn_days: int = 1, block_days: int = 3) -> QualityReport:
-    """Health checks for the qlib directory actually consumed by backtests."""
+               warn_days: int = 1, block_days: int = 3,
+               require_fresh: bool = True) -> QualityReport:
+    """Health checks for the qlib directory actually consumed by backtests.
+
+    ``require_fresh=False`` 用于**固定历史区间**的离线评测（模型基准评测）：
+    最后一天的数据新不新，与 2023-2024 区间的 IC 无关，此时新鲜度只报告不阻断；
+    日历连续性、标的与特征对齐、字段完整性等结构检查仍然生效。
+    """
     provider = Path(provider_uri)
     checks: list[QualityCheck] = []
 
@@ -199,11 +205,15 @@ def check_qlib(provider_uri: str | Path, manifest: dict | None = None,
         fresh = assert_fresh(
             manifest, today=today, warn_days=warn_days, block_days=block_days
         )
+        stale = fresh["freshness"] == "stale"
+        detail = f"滞后 {fresh['lag_trading_days']} 个交易日 ({fresh['freshness']})"
+        if stale and not require_fresh:
+            detail += "；离线评测不要求最新"
         checks.append(QualityCheck(
             name="freshness",
-            passed=fresh["freshness"] != "stale",
-            detail=f"滞后 {fresh['lag_trading_days']} 个交易日 ({fresh['freshness']})",
-            severity="error" if fresh["freshness"] == "stale" else "warning",
+            passed=(not stale) or (not require_fresh),
+            detail=detail,
+            severity="error" if (stale and require_fresh) else "warning",
         ))
         try:
             current = build_manifest(provider)

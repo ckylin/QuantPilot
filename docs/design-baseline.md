@@ -78,7 +78,7 @@ POST /strategies {intent}
 | 回测真实性（T+1/涨跌停/停牌/滑点） | ❌ Track 侧已实现，**首次回测侧缺** |
 | 任务持久化 + 队列 | ❌ 仍全内存，重启即丢 |
 | 鉴权 + 限流 + 成本闸 | ❌ 零实现（key 与算力对公网裸奔） |
-| 因子/模型绩效 | ❌ 是手写先验值，不是算出来的 |
+| 因子/模型绩效 | ◐ 模型已分「先验/实测」两层并落库；**实测需跑一次基准评测**（未跑前仍是先验）；因子仍是先验 |
 | 测试 | ✅ 160 个离线全绿；**无真实回测的集成测试** |
 
 ### 1.4 阶段排期
@@ -503,13 +503,20 @@ PG 用 podman 跑，不用装本机数据库——这是刻意的：**开发环�
 
 **六个"看起来有、其实没有"**（仍未修）：
 
-1. **因子/模型绩效是手写先验值** —— `data/seed.py` 自述 "illustrative priors"，
-   `models/registry.py` 硬编码 `ic_mean=0.041, ir=0.55`。因子中心的 IC/IR 与模型榜全部基于假数，
-   直接击穿"结果可信"定位
+1. **因子/模型绩效是手写先验值** —— `data/seed.py` 自述 "illustrative priors"。
+   **模型侧已修（12-02）**：`ModelPerformance.source` 区分 `prior` / `benchmarked`，
+   先验一律 `IC≈0.04（先验）` 粗粒度展示且不带评测口径；实测只能由
+   `SandboxModelRunner` 真训练后写入 `qp_model_benchmarks`，跑不出来就抛
+   `BenchmarkUnavailable`（API 503），不会写假数。**但实测尚未跑过一次**
+   （podman machine 未启动 + 行情滞后 8 日被门禁拦下），所以线上仍是全先验。
+   因子侧未动，仍是先验值。
 2. **"结果落库"落在内存** —— PG 只接了数据资产域与 Track，任务与回测结果没接
 3. **`logs_ref` 是占位符** —— 写 `minio://logs/task-xxx`，MinIO 从未接入
 4. **限流只写在契约里** —— "匿名每设备每日 10 次"零实现，`index.html` 的「8/10 次」是硬编码文案
-5. **"评测闭环"只有规则没有执行器** —— `ModelRunner` 不存在
+5. **"评测闭环"只有规则没有执行器** —— **已补（12-02）**：`ModelRunner` 的沙箱实现
+   (`models/runner.py`) + 评测脚本模板 (`prompts/spec2code/model_benchmark_template.py`)
+   + 结果表 `qp_model_benchmarks` + `POST /models/{id}/benchmark`。
+   仍未做的是**真正跑通一次**：需要 podman machine 起来且行情不滞后。
 6. **首次回测缺真实性参数** —— expression 模板只设 `deal_price=close`，无 `limit_threshold`，
    若当日收盘算信号又当日收盘成交，等于拿到收盘价再决定买（**偷价，回测虚高**）
 

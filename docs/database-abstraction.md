@@ -12,6 +12,8 @@ SQLite 切到 PostgreSQL**（含存量数据迁移、验收与回滚）。
 - 业务代码只认 `get_database()` / `session_scope()`，**不判断数据库类型、不读连接串**。
 - 默认 SQLite 单文件（零运维）；切 PostgreSQL **只改 `QP_DATABASE_URL` 一行**，模型与业务代码不动。
 - 结构变更不做自动迁移：`SCHEMA_VERSION` 必须递增，版本不匹配直接报错，避免静默改表毁数据。
+  唯一例外是**纯新增表**：登记到 `schema.ADDITIVE_MIGRATIONS` 后启动会自动补齐（`create_all` 幂等），
+  加列/改类型/删表仍然必须人工迁移。当前 `SCHEMA_VERSION=2`（v1→v2 新增 `qp_model_benchmarks`）。
 
 ---
 
@@ -173,7 +175,7 @@ python -m app.db.cli init-db --seed
 ```
 
 输出会打印生效地址与 schema 版本。**这一步只建缺失的表，不搬数据。**
-新建空库会自动建 13 张表并写入 `qp_schema_meta` 版本戳。
+新建空库会自动建 14 张表并写入 `qp_schema_meta` 版本戳。
 
 ### Step 4 · 验证连接与结构
 
@@ -341,6 +343,7 @@ with src.connect() as s, dst.connect() as d:
 | | `qp_track_navs` | 每日净值 |
 | | `qp_track_events` | 时间轴事件（journal 数据源） |
 | | `qp_track_checkpoints` | 断点，用于重放/续跑 |
+| 模型评测 | `qp_model_benchmarks` | 模型基准评测的实测记录（append-only，带数据集/参数/快照 id） |
 | 元数据 | `qp_schema_meta` | schema 版本戳（单行 `id=1`） |
 
 ---

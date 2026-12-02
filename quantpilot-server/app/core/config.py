@@ -90,6 +90,20 @@ class Settings(BaseSettings):
     # 版本化 qlib 数据目录保留份数。
     data_versions_keep: int = 5
 
+    # --- 模型基准评测（把"先验绩效"换成实测绩效的唯一通道）---
+    # 默认关闭：评测要真训练，属于按需运维动作，不该被随手触发。
+    model_benchmark_enabled: bool = False
+    # 评测数据集与区间：固定口径，否则不同时间的两次评测不可比。
+    model_benchmark_dataset: str = "dataset://alpha158_cn"
+    model_benchmark_universe: str = "csi300"
+    model_benchmark_train: str = "2019-01-01,2022-12-31"
+    model_benchmark_test: str = "2023-01-01,2024-12-31"
+    # 单次评测的训练超时（秒）。深度模型冷启动慢，留足余量。
+    model_benchmark_timeout_sec: int = 1800
+    # 评测通过门槛（与 app/models/evaluation.py 的 PromotionRule 对齐）
+    model_benchmark_min_ic: float = 0.01
+    model_benchmark_min_ir: float = 0.25
+
     # --- 财报 / 基本面（P2-1）---
     # tushare | akshare | mock；mock 供离线测试。
     financial_source: str = "mock"

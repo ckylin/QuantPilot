@@ -4,8 +4,9 @@
 强行自动改列会静默毁数据。约定如下：
 
 - 任何结构变更都要把 ``SCHEMA_VERSION`` 加 1；
-- 版本不一致时启动即报错，提示执行对应迁移（后续接 alembic 时替换本模块的
-  ``ensure_schema`` 实现即可，调用方无感）。
+- **纯新增表**登记到 ``ADDITIVE_MIGRATIONS``，启动时自动补齐（幂等 ``create_all``）；
+- 加列 / 改类型 / 删表一律不登记，版本不一致时启动即报错，交给人工迁移；
+- 版本高于代码时永远报错（旧代码连新库是明确不支持的方向）。
 """
 
 from __future__ import annotations
@@ -19,7 +20,14 @@ from sqlalchemy.exc import IntegrityError
 from app.db.models import Base, SchemaMetaRow
 
 # 1 = 初始结构（数据工坊资产/导入/任务/结果 + 观察期账本）
-SCHEMA_VERSION = 1
+# 2 = 新增 qp_model_benchmarks（模型基准评测的实测记录）
+SCHEMA_VERSION = 2
+
+# 允许"只加表"的自动升级：from_version -> 该步新增的表名。
+# 只能登记新增表；任何破坏性变更都不要写进来。
+ADDITIVE_MIGRATIONS: dict[int, tuple[str, ...]] = {
+    1: ("qp_model_benchmarks",),  # v1 -> v2
+}
 
 
 class SchemaVersionError(RuntimeError):
@@ -44,9 +52,37 @@ def _load_all_models() -> None:
     from app.tracking import models as tracking_models  # noqa: F401
 
 
+def _table_names(engine: Engine) -> list[str]:
+    return inspect(engine).get_table_names()
+
+
+def _check_upgrade_path(current: int, target: int) -> None:
+    """升级路径只允许纯新增表；遇到未知步骤直接拒绝，避免半升级状态。"""
+    for version in range(current, target):
+        if version not in ADDITIVE_MIGRATIONS:
+            raise SchemaVersionError(
+                f"数据库 schema 版本 {current} 低于代码要求的 {target}，"
+                f"且 v{version} -> v{version + 1} 不是纯新增表迁移："
+                "请先备份数据库，再按 docs/database-abstraction.md 执行人工迁移。"
+            )
+
+
 def ensure_schema(engine: Engine) -> int:
     """幂等建表并写入版本戳，返回当前 schema 版本。"""
     _load_all_models()
+
+    current = _read_version(engine) if "qp_schema_meta" in _table_names(engine) else None
+
+    if current is not None and current > SCHEMA_VERSION:
+        raise SchemaVersionError(
+            f"数据库 schema 版本 {current} 高于代码支持的 {SCHEMA_VERSION}："
+            "请升级服务端代码，不要用旧版本连接新库。"
+        )
+    if current is not None and current < SCHEMA_VERSION:
+        # 先验证路径再动 DDL：不做"建了一半表又报错"的事。
+        _check_upgrade_path(current, SCHEMA_VERSION)
+
+    # 幂等：只创建缺失的表。纯新增表的升级正是靠这一步完成的。
     Base.metadata.create_all(bind=engine)
 
     with engine.begin() as conn:
@@ -58,26 +94,24 @@ def ensure_schema(engine: Engine) -> int:
                         id=1, version=SCHEMA_VERSION, updated_at=datetime.now()
                     )
                 )
-                current = SCHEMA_VERSION
             except IntegrityError:
                 # 多 worker 同时首次启动：另一个进程已经写入了。
-                current = int(
-                    conn.execute(text("SELECT version FROM qp_schema_meta WHERE id = 1")).scalar_one()
+                existing = int(
+                    conn.execute(
+                        text("SELECT version FROM qp_schema_meta WHERE id = 1")
+                    ).scalar_one()
                 )
-        else:
-            current = int(row[0])
+                if existing != SCHEMA_VERSION:
+                    raise SchemaVersionError(
+                        f"并发初始化时检测到版本 {existing}，期望 {SCHEMA_VERSION}"
+                    )
+        elif int(row[0]) < SCHEMA_VERSION:
+            conn.execute(
+                text("UPDATE qp_schema_meta SET version = :v, updated_at = :t WHERE id = 1"),
+                {"v": SCHEMA_VERSION, "t": datetime.now()},
+            )
 
-    if current > SCHEMA_VERSION:
-        raise SchemaVersionError(
-            f"数据库 schema 版本 {current} 高于代码支持的 {SCHEMA_VERSION}："
-            "请升级服务端代码，不要用旧版本连接新库。"
-        )
-    if current < SCHEMA_VERSION:
-        raise SchemaVersionError(
-            f"数据库 schema 版本 {current} 低于代码要求的 {SCHEMA_VERSION}："
-            "结构变更需要执行迁移（见 app/db/schema.py），请先备份数据库。"
-        )
-    return current
+    return SCHEMA_VERSION
 
 
 def schema_version(engine: Engine) -> int | None:
@@ -90,9 +124,8 @@ def schema_version(engine: Engine) -> int | None:
 
 def schema_status(engine: Engine) -> dict[str, Any]:
     """给运维 CLI / 健康检查用的结构快照。"""
-    inspector = inspect(engine)
     return {
         "version": schema_version(engine),
         "expected_version": SCHEMA_VERSION,
-        "tables": sorted(inspector.get_table_names()),
+        "tables": sorted(_table_names(engine)),
     }

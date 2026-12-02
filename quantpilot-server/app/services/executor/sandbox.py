@@ -48,6 +48,7 @@ class SandboxExecutor:
         image: str = "quantpilot/sandbox:0.1",
         data_dir: Path | str | None = None,
         timeout_sec: int = DEFAULT_TIMEOUT_SEC,
+        require_fresh: bool = True,
         fake_runner: Callable[[str, str, int], tuple[str, str, int, bool]] | None = None,
     ):
         """Initialize the executor.
@@ -57,6 +58,8 @@ class SandboxExecutor:
             image: sandbox container image (podman runner only).
             data_dir: qlib data directory (podman/local runners).
             timeout_sec: hard timeout in seconds.
+            require_fresh: 数据门禁是否要求行情是最新的。回测必须 True；
+                固定历史区间的离线评测（模型基准评测）可设 False。
             fake_runner: for tests, signature (script_path, task_id, timeout) ->
                          (stdout, stderr, returncode, timed_out).
         """
@@ -69,6 +72,7 @@ class SandboxExecutor:
         self.image = image
         self.data_dir = Path(data_dir) if data_dir else Path("sandbox/data/cn_data")
         self.timeout_sec = timeout_sec
+        self.require_fresh = require_fresh
         self.fake_runner = fake_runner
 
     @property
@@ -107,6 +111,7 @@ class SandboxExecutor:
                 manifest=manifest,
                 warn_days=settings.stale_days_warn,
                 block_days=settings.stale_days_block,
+                require_fresh=self.require_fresh,
             )
             if not report.passed:
                 failed = [

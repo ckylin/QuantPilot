@@ -99,6 +99,12 @@ class TrackActionBody(BaseModel):
     extend_days: int = Field(default=0, ge=0, le=250)
 
 
+class ModelBenchmarkBody(BaseModel):
+    """可选超参覆盖；只允许模型白名单内的 key（由 ModelSpec 过滤）。"""
+
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
 def _track_error(exc: TrackError) -> None:
     raise HTTPException(exc.status_code, str(exc))
 
@@ -394,6 +400,7 @@ def create_app() -> FastAPI:
         sort: str = "ir",
     ) -> dict[str, Any]:
         from app.models import get_model_service
+
         svc = get_model_service()
         items = svc.list_models(no_gpu=no_gpu)
         if sort == "ir":
@@ -402,9 +409,57 @@ def create_app() -> FastAPI:
             "model_id": m.model_id, "name": m.name, "category": m.category,
             "status": m.status, "requires_gpu": m.requires_gpu,
             "performance": m.performance.model_dump(mode="json"),
+            # 前端必须能区分"实测"和"先验"，否则测过的和没测过的看起来一样可信。
+            "performance_source": m.performance.source,
+            "performance_label": m.performance.label,
             "description": m.description, "tags": m.tags,
         } for m in items]
         return {"items": data, "total": len(data)}
+
+    # ---- 模型基准评测 ----
+    @app.get(f"{API_PREFIX}/models/benchmarks")
+    def list_model_benchmarks(model_id: str | None = None,
+                              limit: int = 50) -> dict[str, Any]:
+        """实测历史（append-only），用于对比同一模型不同数据版本下的绩效。"""
+        from app.models.benchmark_store import get_benchmark_store
+
+        records = get_benchmark_store().history(model_id, limit=limit)
+        items = [{
+            "benchmark_id": r.benchmark_id,
+            "model_id": r.model_id,
+            "dataset_ref": r.dataset_ref,
+            "params": r.params,
+            "passed": r.passed,
+            "reasons": r.reasons,
+            "runner": r.runner,
+            "data_snapshot_id": r.data_snapshot_id,
+            "created_at": r.created_at.isoformat(),
+            "performance": r.performance.model_dump(mode="json"),
+        } for r in records]
+        return {"items": items, "total": len(items)}
+
+    @app.post(f"{API_PREFIX}/models/{{model_id}}/benchmark")
+    def run_model_benchmark(model_id: str,
+                            body: ModelBenchmarkBody | None = None) -> dict[str, Any]:
+        """真跑一次基准评测，用实测绩效覆盖先验。
+
+        默认关闭（``QP_MODEL_BENCHMARK_ENABLED``）：这是在服务器上真训练，
+        不该被随手触发。评测跑不起来时返回 503，而不是写一个假数字。
+        """
+        from app.models import BenchmarkUnavailable, get_model_service
+
+        if not settings.model_benchmark_enabled:
+            raise HTTPException(403, "模型基准评测未启用（QP_MODEL_BENCHMARK_ENABLED=false）")
+
+        svc = get_model_service()
+        try:
+            return svc.benchmark(model_id, body.params if body else None)
+        except KeyError:
+            raise HTTPException(404, f"模型未注册: {model_id}")
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        except BenchmarkUnavailable as exc:
+            raise HTTPException(503, f"评测暂不可用: {exc}")
 
     # ---- 数据快照状态 ----
     @app.get(f"{API_PREFIX}/data/status")

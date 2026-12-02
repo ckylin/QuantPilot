@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from app.models.registry import ModelRegistry, get_registry
 from app.models.schemas import ModelCategory, ModelSpec
+
+logger = logging.getLogger(__name__)
 
 
 class ModelService:
@@ -60,17 +63,88 @@ class ModelService:
     def required_packages(self, model_ids: list[str]) -> set[str]:
         return self.registry.required_pip_packages(model_ids)
 
+    # ---- 基准评测：把先验换成实测的唯一入口 ---------------------------
+
+    def benchmark(self, model_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """真跑一次基准评测，写库并覆盖注册表里的先验绩效。
+
+        评测不可执行时抛 ``BenchmarkUnavailable``（API 层转 503），
+        不返回任何"看起来还行"的兜底数值。
+        """
+        from app.core.config import settings
+        from app.models.benchmark_store import get_benchmark_store
+        from app.models.evaluation import Benchmark, PromotionRule
+        from app.models.runner import SandboxModelRunner
+
+        spec = self.registry.require(model_id)
+        if spec.requires_gpu:
+            raise ValueError(f"模型 {model_id} 需要 GPU，当前评测环境不支持")
+
+        runner = SandboxModelRunner(model_service=self)
+        rule = PromotionRule(
+            min_ic=settings.model_benchmark_min_ic,
+            min_ir=settings.model_benchmark_min_ir,
+            max_fit_seconds=float(settings.model_benchmark_timeout_sec),
+        )
+        bench = Benchmark(
+            self.registry, runner,
+            dataset_ref=settings.model_benchmark_dataset,
+            rule=rule,
+            store=get_benchmark_store(),
+            data_snapshot_id=_current_snapshot_id(),
+            runner_name=runner.name,
+        )
+        passed, perf, reasons = bench.evaluate(model_id, params)
+        return {
+            "model_id": model_id,
+            "passed": passed,
+            "reasons": reasons,
+            "performance": perf.model_dump(mode="json"),
+            "status": self.registry.require(model_id).status,
+        }
+
+
+def _current_snapshot_id() -> str:
+    """当前数据快照 id；取不到就记 unknown，绝不编一个。"""
+    from app.core.config import settings
+
+    try:
+        from app.data.snapshot import load_manifest
+
+        manifest = load_manifest(settings.qlib_provider_uri,
+                                 settings.data_snapshot_path or None)
+        return str(manifest.get("snapshot_id", "unknown"))
+    except Exception:
+        return "unknown"
+
 
 _service: ModelService | None = None
+_hydrated = False
 
 
 def get_model_service() -> ModelService:
-    global _service
+    """单例；首次取用时把历史实测绩效回填到注册表（覆盖手填先验）。
+
+    回填失败不阻断服务：模型目录退回"全是先验"的诚实状态，比启动失败好。
+    """
+    global _service, _hydrated
     if _service is None:
         _service = ModelService()
+    if not _hydrated:
+        try:
+            from app.models.benchmark_store import get_benchmark_store
+            from app.models.evaluation import hydrate_registry
+
+            applied = hydrate_registry(_service.registry, get_benchmark_store())
+            if applied:
+                logger.info("已回填 %d 个模型的实测绩效", applied)
+            _hydrated = True
+        except Exception as exc:  # noqa: BLE001 - 数据库不可达时必须能继续服务
+            logger.warning("模型实测绩效回填失败（继续使用先验）: %s", exc)
     return _service
 
 
 def set_model_service(service: ModelService) -> None:
-    global _service
+    global _service, _hydrated
     _service = service
+    _hydrated = False

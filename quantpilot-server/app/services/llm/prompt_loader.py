@@ -87,6 +87,12 @@ class PromptLoader:
         )
         return (self.root / "spec2code" / filename).read_text(encoding="utf-8")
 
+    def benchmark_template(self) -> str:
+        """模型基准评测脚本：只训练 + 算 IC/IR，不做组合回测。"""
+        return (self.root / "spec2code" / "model_benchmark_template.py").read_text(
+            encoding="utf-8"
+        )
+
 
 def strip_markdown_fence(text: str) -> str:
     """Remove ```json / ```python wrappers if the model emitted them."""

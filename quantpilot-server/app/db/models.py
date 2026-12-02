@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Index, LargeBinary, MetaData, String, Text
+from sqlalchemy import JSON, DateTime, Float, Index, Integer, LargeBinary, MetaData, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -164,3 +164,36 @@ class SchemaMetaRow(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     version: Mapped[int] = mapped_column(nullable=False, default=1)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+
+
+class ModelBenchmarkRow(Base):
+    """模型基准评测的实测记录（append-only，历史留痕）。
+
+    每次评测新增一行而不是覆盖：绩效随时间/数据版本变化，能回看"当时测出多少"
+    才能判断模型是真的退化了，还是数据换了。
+    """
+
+    __tablename__ = "qp_model_benchmarks"
+
+    benchmark_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    model_id: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    dataset_ref: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    params: Mapped[dict] = mapped_column(json_type(), nullable=False, default=dict)
+
+    ic_mean: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ic_std: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ir: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rank_ic_mean: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fit_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    n_samples: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    passed: Mapped[bool] = mapped_column(nullable=False, default=False)
+    reasons: Mapped[dict] = mapped_column(json_type(), nullable=False, default=dict)
+    runner: Mapped[str] = mapped_column(String(60), nullable=False, default="")
+    data_snapshot_id: Mapped[str] = mapped_column(String(80), nullable=False, default="unknown")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.now, index=True
+    )
+
+
+Index("ix_qp_model_benchmarks_model_time", ModelBenchmarkRow.model_id, ModelBenchmarkRow.created_at)

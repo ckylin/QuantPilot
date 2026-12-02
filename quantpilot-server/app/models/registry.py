@@ -49,6 +49,26 @@ class ModelRegistry:
         """可用于生成的模型：非 deprecated。"""
         return [m for m in self.list() if m.status != "deprecated"]
 
+    def apply_benchmark(self, model_id: str, performance: ModelPerformance) -> ModelSpec:
+        """把实测绩效装配回注册表（只改 performance，不动 status）。
+
+        status 是产品决策（是否上架），评测结论是输入之一而不是唯一输入，
+        所以这里不越权改状态——改状态由 ``Benchmark.evaluate`` 显式决定。
+        """
+        if performance.source != "benchmarked":
+            raise ValueError("apply_benchmark 只接受 source=benchmarked 的绩效")
+        with self._lock:
+            spec = self._models.get(model_id)
+            if spec is None:
+                raise KeyError(f"模型未注册: {model_id}")
+            updated = spec.model_copy(update={"performance": performance})
+            self._models[model_id] = updated
+            return updated
+
+    def benchmarked(self) -> list[ModelSpec]:
+        """已跑过真实基准评测的模型。"""
+        return [m for m in self.list() if m.performance.measured]
+
     def allowed_imports(self) -> set[str]:
         """所有注册模型声明的 import 模块 —— AST 白名单从此动态派生。"""
         mods: set[str] = set()
@@ -71,7 +91,8 @@ class ModelRegistry:
                   no_gpu: bool = True, top: int = 3) -> list[ModelSpec]:
         """按意图/数据规模/资源约束推荐模型。
 
-        打分 = 绩效(ICIR) + 场景匹配 + 数据量适配 - 资源成本。
+        打分 = 绩效 + 场景匹配 + 数据量适配 - 资源成本。
+        实测绩效权重是先验的 2 倍：没测过的模型不该靠手填数字压过测过的。
         结果注入 Stage A prompt，让 LLM 有依据地选模，而非随机。
         """
         cands = [m for m in self.available() if not (no_gpu and m.requires_gpu)]
@@ -81,7 +102,8 @@ class ModelRegistry:
         scored: list[tuple[float, ModelSpec]] = []
         for m in cands:
             perf = m.performance
-            score = (perf.ir or 0.0) * 2.0 + (perf.ic_mean or 0.0)
+            weight = 2.0 if perf.measured else 1.0
+            score = ((perf.ir or 0.0) * 2.0 + (perf.ic_mean or 0.0)) * weight
             # 场景标签匹配
             intent_l = intent.lower()
             for tag in m.suitable_for:
@@ -99,17 +121,23 @@ class ModelRegistry:
         return [m for _, m in scored[:top]]
 
     def prompt_catalog(self, no_gpu: bool = True) -> str:
-        """生成可注入 Stage A prompt 的模型目录文本。"""
+        """生成可注入 Stage A prompt 的模型目录文本。
+
+        先验值一律带"≈"和"（先验）"标注，并在表头声明不可当作实测引用——
+        否则 LLM 会把编造的数字当成事实写进策略说明里。
+        """
+        models = [m for m in self.available() if not (no_gpu and m.requires_gpu)]
+        n_prior = sum(1 for m in models if m.performance.ic_mean is not None and not m.performance.measured)
         lines = ["可用预测模型目录（signal.model.type 选对应 model_id）："]
-        for m in self.available():
-            if no_gpu and m.requires_gpu:
-                continue
-            perf = m.performance
-            ic = f"{perf.ic_mean:+.3f}" if perf.ic_mean is not None else "待测"
-            ir = f"{perf.ir:.2f}" if perf.ir is not None else "待测"
+        if n_prior:
+            lines.append(
+                f"注意：标注（先验）的绩效是经验估计，未跑过基准评测（共 {n_prior} 个），"
+                "不要当作实测结果引用或写进结论。"
+            )
+        for m in models:
             gpu = " · 需GPU" if m.requires_gpu else ""
             lines.append(
-                f"- {m.model_id} [{m.name}] 类别={m.category} IC={ic} ICIR={ir}{gpu}"
+                f"- {m.model_id} [{m.name}] 类别={m.category} {m.performance.label}{gpu}"
                 f" :: {m.description}"
             )
         return "\n".join(lines)
@@ -133,14 +161,32 @@ def get_registry() -> ModelRegistry:
 def set_registry(registry: ModelRegistry) -> None:
     global _registry
     _registry = registry
-    # 让服务单例感知新 registry（避免持有旧引用）
+    # 让服务单例感知新 registry（避免持有旧引用），并允许重新回填实测绩效。
     from app.models import service as service_mod
+    service_mod._hydrated = False
     if service_mod._service is not None:
         service_mod._service.registry = registry
 
 
+def _prior(ic: float | None, ic_std: float | None, ir: float | None,
+           fit_seconds: float | None) -> ModelPerformance:
+    """构造一条**经验先验**绩效（source=prior）。
+
+    数值刻意只保留两位有效数字：先验的作用是排序，不是精度。历史上这里写过
+    ic_mean=0.041 这类三位小数，看起来像实测值，被 prompt 和 API 原样播出去，
+    是最典型的"假绩效"来源。
+    """
+    return ModelPerformance(
+        ic_mean=ic, ic_std=ic_std, ir=ir, fit_seconds=fit_seconds, source="prior",
+    )
+
+
 def seed_models(registry: ModelRegistry) -> None:
-    """预置 qlib 0.9.7 确实存在的模型。绩效为示意先验，待基准评测回填。"""
+    """预置 qlib 0.9.7 确实存在的模型。
+
+    绩效一律标记为 ``prior``（经验先验）：只表达同类模型的相对强弱，
+    真实数值必须由 ``Benchmark`` 评测后经 ``apply_benchmark`` 覆盖。
+    """
     if registry.list():
         return
 
@@ -153,8 +199,7 @@ def seed_models(registry: ModelRegistry) -> None:
         default_params={"loss": "mse", "num_leaves": 31, "learning_rate": 0.05, "n_estimators": 300},
         pip_packages=["lightgbm"],
         suitable_for=["tabular", "fast", "small_data", "multi_factor"],
-        performance=ModelPerformance(ic_mean=0.041, ic_std=0.075, ir=0.55,
-                                     fit_seconds=12.0, benchmark="dataset://alpha158_cn"),
+        performance=_prior(0.04, 0.08, 0.50, 10.0),
         tags=["推荐", "GBDT", "CPU"],
     ))
     registry.register(ModelSpec(
@@ -165,8 +210,7 @@ def seed_models(registry: ModelRegistry) -> None:
         default_params={"objective": "reg:squarederror", "max_depth": 6, "eta": 0.05, "n_estimators": 300},
         pip_packages=["xgboost"],
         suitable_for=["tabular", "multi_factor", "ensemble"],
-        performance=ModelPerformance(ic_mean=0.038, ic_std=0.078, ir=0.49,
-                                     fit_seconds=18.0, benchmark="dataset://alpha158_cn"),
+        performance=_prior(0.04, 0.09, 0.44, 15.0),
         tags=["GBDT", "CPU"],
     ))
     registry.register(ModelSpec(
@@ -177,8 +221,7 @@ def seed_models(registry: ModelRegistry) -> None:
         default_params={"loss_function": "RMSE", "depth": 6, "learning_rate": 0.05, "iterations": 300},
         pip_packages=["catboost"],
         suitable_for=["tabular", "multi_factor", "robust"],
-        performance=ModelPerformance(ic_mean=0.036, ic_std=0.080, ir=0.45,
-                                     fit_seconds=25.0, benchmark="dataset://alpha158_cn"),
+        performance=_prior(0.03, 0.08, 0.38, 25.0),
         tags=["GBDT", "CPU", "新"],
     ))
 
@@ -190,8 +233,7 @@ def seed_models(registry: ModelRegistry) -> None:
         constructor="LinearModel(**{params})",
         default_params={"fit_intercept": True},
         suitable_for=["fast", "small_data", "interpretable"],
-        performance=ModelPerformance(ic_mean=0.022, ic_std=0.06, ir=0.37,
-                                     fit_seconds=2.0, benchmark="dataset://alpha158_cn"),
+        performance=_prior(0.02, 0.06, 0.33, 2.0),
         tags=["线性", "CPU", "可解释"],
     ))
     registry.register(ModelSpec(
@@ -201,8 +243,7 @@ def seed_models(registry: ModelRegistry) -> None:
         constructor="DoubleEnsembleModel(**{params})",
         default_params={},
         suitable_for=["ensemble", "robust"],
-        performance=ModelPerformance(ic_mean=0.040, ic_std=0.085, ir=0.47,
-                                     fit_seconds=60.0, benchmark="dataset://alpha158_cn"),
+        performance=_prior(0.04, 0.09, 0.44, 60.0),
         tags=["集成", "CPU"],
     ))
 
@@ -216,7 +257,7 @@ def seed_models(registry: ModelRegistry) -> None:
         requires_gpu=True,
         pip_packages=["torch"],
         suitable_for=["sequence", "large_data"],
-        performance=ModelPerformance(benchmark="dataset://alpha158_cn"),
+        performance=ModelPerformance(source="prior"),   # 从未评测，不给任何数字
         tags=["深度学习", "GPU", "序列"],
     ))
     registry.register(ModelSpec(
@@ -228,6 +269,6 @@ def seed_models(registry: ModelRegistry) -> None:
         requires_gpu=True,
         pip_packages=["torch"],
         suitable_for=["sequence", "large_data"],
-        performance=ModelPerformance(benchmark="dataset://alpha158_cn"),
+        performance=ModelPerformance(source="prior"),
         tags=["深度学习", "GPU", "序列"],
     ))

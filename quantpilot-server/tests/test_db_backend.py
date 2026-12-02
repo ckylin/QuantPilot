@@ -146,6 +146,47 @@ def test_schema_version_mismatch_is_fatal() -> None:
         backend.close()
 
 
+def test_additive_upgrade_from_v1_to_current() -> None:
+    """纯新增表必须自动补齐：v1 老库重启后能直接用，不用人工迁移。"""
+    from app.db.models import ModelBenchmarkRow
+
+    backend = build_database("sqlite://")
+    assert backend is not None
+    try:
+        ensure_schema(backend.engine)
+        # 模拟 v1 老库：删掉新表并把版本戳退回 1
+        ModelBenchmarkRow.__table__.drop(bind=backend.engine)
+        with backend.engine.begin() as conn:
+            conn.execute(text("UPDATE qp_schema_meta SET version = 1 WHERE id = 1"))
+
+        assert ensure_schema(backend.engine) == SCHEMA_VERSION
+        with backend.engine.connect() as conn:
+            tables = inspect(conn).get_table_names()
+            version = conn.execute(text("SELECT version FROM qp_schema_meta")).scalar_one()
+        assert "qp_model_benchmarks" in tables
+        assert int(version) == SCHEMA_VERSION
+    finally:
+        backend.close()
+
+
+def test_destructive_upgrade_without_migration_is_fatal(monkeypatch) -> None:
+    """没登记迁移路径的版本差必须报错，不能悄悄建表了事。"""
+    from app.db import schema as schema_mod
+
+    backend = build_database("sqlite://")
+    assert backend is not None
+    try:
+        ensure_schema(backend.engine)
+        with backend.engine.begin() as conn:
+            conn.execute(text("UPDATE qp_schema_meta SET version = 1 WHERE id = 1"))
+        monkeypatch.setattr(schema_mod, "SCHEMA_VERSION", 3)
+        monkeypatch.setattr(schema_mod, "ADDITIVE_MIGRATIONS", {1: ("qp_model_benchmarks",)})
+        with pytest.raises(SchemaVersionError, match="人工迁移"):
+            schema_mod.ensure_schema(backend.engine)
+    finally:
+        backend.close()
+
+
 def test_configure_database_compat_layer() -> None:
     try:
         engine = configure_database("sqlite://")

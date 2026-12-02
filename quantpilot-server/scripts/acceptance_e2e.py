@@ -88,6 +88,23 @@ def main() -> int:
         record("资产目录可用", r.status_code == 200 and r.json().get("total", 0) > 0,
                f"因子 {r.json().get('total', 0)} 个")
 
+        # 0.5 模型绩效可溯源：每个数字都必须说得出是先验还是实测
+        r = req(c, "GET", "/models")
+        models = r.json().get("items", []) if r.status_code == 200 else []
+        labelled = bool(models) and all(
+            m.get("performance_source") in ("prior", "benchmarked")
+            and bool(m.get("performance_label"))
+            for m in models
+        )
+        measured = [m["model_id"] for m in models if m.get("performance_source") == "benchmarked"]
+        record("模型绩效来源可区分", labelled,
+               f"{len(models)} 个模型 · 实测 {len(measured)} 个 / 先验 {len(models) - len(measured)} 个")
+        if not measured:
+            known_gap("模型实测绩效", "全部模型仍是手填先验；跑 POST /models/{id}/benchmark 才会变成实测")
+        rr = req(c, "GET", "/models/benchmarks")
+        record("基准评测历史可查", rr.status_code == 200,
+               f"HTTP {rr.status_code} 共 {rr.json().get('total', 0)} 条")
+
         # 1. 意图确认
         r = req(c, "POST", "/intents/parse", json={"intent": "", "frame": FRAME})
         understood = r.status_code == 200 and r.json().get("understood")
