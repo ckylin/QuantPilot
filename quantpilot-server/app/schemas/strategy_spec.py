@@ -226,6 +226,8 @@ class Cost(_StrictModel):
     open_cost: float = Field(default=0.001, ge=0, lt=1)
     close_cost: float = Field(default=0.001, ge=0, lt=1)
     min_cost: float = Field(default=5.0, ge=0)
+    slippage_bps: float = Field(default=0.0, ge=0, le=1000)  # 基点，10 bps = 0.1%
+    limit_threshold: float = Field(default=0.095, gt=0, lt=1)
 
 
 class Account(_StrictModel):

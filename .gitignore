@@ -18,6 +18,8 @@ env/
 # ===== 沙箱大数据与临时产物 =====
 quantpilot-server/sandbox/data/
 quantpilot-server/sandbox/work/
+quantpilot-server/data/lake/
+quantpilot-server/.cache/
 *.tar.gz
 *.bin
 

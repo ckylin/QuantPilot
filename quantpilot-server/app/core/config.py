@@ -11,6 +11,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # quantpilot-server/  (app/core/config.py -> app/core -> app -> quantpilot-server)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+# 容器内 qlib 数据的固定挂载点。宿主机路径（QP_QLIB_PROVIDER_URI）只用于
+# 挂载与数据门禁，绝不能注入生成代码——代码是在容器里执行的。
+CONTAINER_QLIB_PROVIDER_URI = "/data/qlib"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -40,11 +44,17 @@ class Settings(BaseSettings):
     prompts_dir: Path = PROJECT_ROOT / "prompts"
 
     # --- Storage ---
-    # 留空则数据工坊使用内存目录 + JSON 文件（现有行为）；
-    # 配置后资产/血缘/质量报告/导入审核记录写入 PostgreSQL。
-    # 例：postgresql+psycopg://quantpilot:secret@localhost:5432/quantpilot
-    database_url: str = ""
+    # 默认 SQLite 单文件：零运维，前期够用；切 PostgreSQL 只改这一行，代码不动。
+    #   默认：sqlite:///./.cache/quantpilot.db（相对路径按项目根解析）
+    #   切库：postgresql+psycopg://quantpilot:secret@localhost:5432/quantpilot
+    #   关闭：none（走内存仓储，重启即丢，仅用于测试/离线演示）
+    database_url: str = "sqlite:///./.cache/quantpilot.db"
     db_echo: bool = False
+    # 数据库不可达时是否禁止降级。true = 直接报错（生产建议），false = 降级内存并告警。
+    db_strict: bool = False
+    db_pool_size: int = 5
+    db_pool_timeout: float = 3.0
+    db_connect_timeout: int = 3
     import_max_bytes: int = 10 * 1024 * 1024  # CSV 上传上限
 
     # --- 策略观察期（Track）---
@@ -62,6 +72,29 @@ class Settings(BaseSettings):
     qlib_provider_uri: str = "/data/qlib"
     sandbox_image: str = "localhost/quantpilot/sandbox:0.1"
     qlib_region: str = "cn"
+
+    # --- 数据持续完善（W0：先定义开关，具体消费在 W1-W11 接入）---
+    # 快照 manifest 路径；留空时取 qlib_provider_uri/manifest.json。
+    data_snapshot_path: str = ""
+    # 数据新鲜度阈值（交易日）。warn 只告警，block 会阻断回测。
+    stale_days_warn: int = 1
+    stale_days_block: int = 3
+    # 执行前是否跑 qlib 数据门禁；仅调试时可关闭。
+    qlib_preflight_enabled: bool = True
+    # 是否把 DataFoundry 的 dataset_ref 解析进 Spec。
+    dataset_resolver_enabled: bool = True
+    # 回测口径版本：legacy 为旧行为，t1_open 为修正偷价后的口径。
+    backtest_integrity_version: str = "legacy"
+    # qlib 表达式/数据集缓存目录；留空使用进程内默认行为。
+    qlib_cache_dir: str = ""
+    # 版本化 qlib 数据目录保留份数。
+    data_versions_keep: int = 5
+
+    # --- 财报 / 基本面（P2-1）---
+    # tushare | akshare | mock；mock 供离线测试。
+    financial_source: str = "mock"
+    tushare_token: str = ""  # 仅通过环境变量注入，绝不写入代码或文档
+    fin_universes: str = "csi300,csi500"  # 首批回灌范围，逗号分隔
 
 
 settings = Settings()
