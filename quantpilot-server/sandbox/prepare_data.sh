@@ -85,5 +85,13 @@ for required in calendars instruments features; do
     fi
 done
 
+echo "[4/4] 生成数据快照 manifest"
+SERVER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+if ! PYTHONPATH="$SERVER_DIR${PYTHONPATH:+:$PYTHONPATH}" \
+    python -m app.data.snapshot build --provider-uri "$TARGET_DIR" --source "prepare_data.sh"; then
+    echo "错误：快照 manifest 生成失败，数据更新未完成" >&2
+    exit 1
+fi
+
 echo "完成。qlib.init(provider_uri=\"$TARGET_DIR\", region='cn') 即可使用。"
-echo "提示：如需更新数据，重新运行本脚本；tar 包解压会覆盖同名文件。"
+echo "提示：每次更新都会生成新的 manifest.json，回测结果会绑定其中的 snapshot_id。"
