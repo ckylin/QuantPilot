@@ -11,6 +11,7 @@ fields:
   - $vwap
   - $amount
   - $factor
+  - $adjclose
 
 # 单目算子：Name(x[, n])
 unary:

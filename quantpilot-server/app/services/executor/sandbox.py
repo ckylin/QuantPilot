@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from app.core.config import CONTAINER_QLIB_PROVIDER_URI
+
 RESULT_MARKER = "QUANTPLOT_RESULT:"
 DEFAULT_TIMEOUT_SEC = 120
 
@@ -69,8 +71,65 @@ class SandboxExecutor:
         self.timeout_sec = timeout_sec
         self.fake_runner = fake_runner
 
+    @property
+    def code_provider_uri(self) -> str:
+        """Path injected into generated qlib code.
+
+        The solution runs *inside* the container, where the data is mounted at a
+        fixed path. The host's QP_QLIB_PROVIDER_URI is only for mounting and
+        preflight checks — injecting it would make qlib.init() fail on startup.
+        """
+        if self.runner == "podman":
+            return CONTAINER_QLIB_PROVIDER_URI
+        return str(self.data_dir)
+
+    def _preflight_error(self) -> str | None:
+        """Block execution when the qlib data directory is unhealthy."""
+        from app.core.config import settings
+
+        if not settings.qlib_preflight_enabled:
+            return None
+        if self.runner not in {"podman", "local"}:
+            return None
+        try:
+            from app.data.quality import check_qlib
+            from app.data.snapshot import load_manifest
+
+            manifest = None
+            try:
+                manifest = load_manifest(
+                    self.data_dir, settings.data_snapshot_path or None
+                )
+            except (OSError, ValueError):
+                pass
+            report = check_qlib(
+                self.data_dir,
+                manifest=manifest,
+                warn_days=settings.stale_days_warn,
+                block_days=settings.stale_days_block,
+            )
+            if not report.passed:
+                failed = [
+                    f"{c.name}: {c.detail}"
+                    for c in report.checks
+                    if not c.passed and c.severity == "error"
+                ]
+                return "qlib 数据门禁未通过: " + "; ".join(failed)
+        except Exception as exc:
+            return f"qlib 数据门禁执行失败: {exc}"
+        return None
+
     def execute(self, code: str, task_id: str | None = None) -> ExecutionResult:
         task_id = task_id or uuid.uuid4().hex[:12]
+        preflight = self._preflight_error()
+        if preflight:
+            return ExecutionResult(
+                success=False,
+                stderr=preflight,
+                returncode=-2,
+                task_id=task_id,
+                errors=[preflight],
+            )
         work_dir = Path(tempfile.mkdtemp(prefix=f"qp-task-{task_id}-"))
         try:
             # The code template leaves {{TASK_ID}} / {{LOGS_REF}} placeholders
@@ -134,9 +193,9 @@ class SandboxExecutor:
             "--cpus", "2", "--pids-limit", "128",
             "--ulimit", "nofile=256:256", "--ulimit", "fsize=104857600:104857600",
             "-e", f"QP_TIMEOUT_SEC={self.timeout_sec}",
-            "-e", "QLIB_PROVIDER_URI=/data/qlib",
+            "-e", f"QLIB_PROVIDER_URI={CONTAINER_QLIB_PROVIDER_URI}",
             "-e", f"SOLUTION_PATH=/work/{script.name}",
-            "-v", f"{data_dir}:/data/qlib:ro",
+            "-v", f"{data_dir}:{CONTAINER_QLIB_PROVIDER_URI}:ro",
             "-v", f"{work_path}:/work:ro",
             self.image,
         ]
@@ -202,6 +261,9 @@ class SandboxExecutor:
         result = {
             "task_id": task_id,
             "status": "done",
+            # 绝不静默：让 API 与 H5 都能识别这不是 qlib 真实回测。
+            "_demo": True,
+            "_demo_reason": "后端运行在 demo runner（离线演示，未执行 qlib 回测）",
             "metrics": {
                 "annual_return": round(ann, 4),
                 "sharpe": round(1.5 + rnd.random() * 0.5, 2),

@@ -4,11 +4,17 @@ SPEC = {{SPEC_DICT}}
 EXPRESSION = {{EXPRESSION}}
 FILTERS = {{FILTERS}}
 STRATEGY_KWARGS = {{STRATEGY_KWARGS}}
+INTEGRITY_VERSION = {{INTEGRITY_VERSION}}
+PROVIDER_URI = {{PROVIDER_URI}}
+CACHE_DIR = {{CACHE_DIR}}
+STATUS_PATH = {{STATUS_PATH}}
 # ============ GENERATED_BLOCK (END) ====================================
 
 # ============ 固定 runner — 任何策略共用，禁止修改 =====================
 import json
 import math
+
+import pandas as pd
 import qlib
 from qlib.constant import REG_CN
 from qlib.data import D
@@ -45,6 +51,58 @@ def _compare(series, op, value):
     }[op]
 
 
+def _load_market_status(end):
+    """W9: 读取 L0 状态快照；读不到就返回空表，保持旧行为。"""
+    try:
+        status = pd.read_parquet(STATUS_PATH)
+    except Exception:
+        return pd.DataFrame()
+    if status.empty or "trade_date" not in status.columns:
+        return status
+    status = status[status["trade_date"].astype(str) <= str(end)[:10]]
+    if status.empty:
+        return status
+    latest = status["trade_date"].astype(str).max()
+    return status[status["trade_date"].astype(str) == latest]
+
+
+def _apply_market_status(instruments, end):
+    if isinstance(instruments, dict):
+        return instruments
+    status = _load_market_status(end)
+    if status.empty or "suspended" not in status.columns:
+        return instruments
+    allowed = set(
+        status.loc[status["suspended"].astype(bool) == False, "symbol"].astype(str)
+    )
+    filtered = [symbol for symbol in instruments if str(symbol) in allowed]
+    return filtered or instruments
+
+
+def _status_limit_threshold(instruments, end, default):
+    """qlib 只接受单一限幅，取组合内最保守的一档。"""
+    if isinstance(instruments, dict):
+        return default
+    status = _load_market_status(end)
+    if status.empty or "symbol" not in status.columns:
+        return default
+
+    def _limit(row):
+        if bool(row.get("is_st", False)):
+            return 0.05
+        code = str(row["symbol"]).upper()
+        board = str(row.get("board", "")).upper()
+        if board == "BJ" or code.startswith("BJ"):
+            return 0.30
+        if board in {"CYB", "KC", "GEM", "STAR"} or code.startswith("SZ30") or code.startswith("SH688"):
+            return 0.20
+        return 0.10
+
+    limits = {str(row["symbol"]): _limit(row) for _, row in status.iterrows()}
+    chosen = [limits[str(symbol)] for symbol in instruments if str(symbol) in limits]
+    return min(chosen) if chosen else default
+
+
 def _downsample(series, max_points=500):
     """净值/回撤序列裁剪降采样，避免大 payload。"""
     if len(series) <= max_points:
@@ -68,8 +126,26 @@ def _json_safe(obj):
     return obj
 
 
+def _init_qlib():
+    """W8: 路径来自生成块变量；缓存按快照目录隔离。"""
+    kwargs = {"provider_uri": PROVIDER_URI, "region": REG_CN}
+    if CACHE_DIR:
+        try:
+            qlib.init(
+                **kwargs,
+                expression_cache={"class": "DiskExpressionCache",
+                                  "kwargs": {"cache_dir": CACHE_DIR}},
+                dataset_cache={"class": "DiskDatasetCache",
+                               "kwargs": {"cache_dir": CACHE_DIR}},
+            )
+            return
+        except TypeError:
+            pass
+    qlib.init(**kwargs)
+
+
 def run():
-    qlib.init(provider_uri="/data/qlib", region=REG_CN)
+    _init_qlib()
 
     universe_cfg = SPEC["universe"]
     instruments = (
@@ -90,9 +166,16 @@ def run():
         pass
 
     instruments = _apply_filters(instruments, FILTERS, start, end)
+    instruments = _apply_market_status(instruments, end)
 
     # 打分：按表达式取值，横截面排序
     scores = D.features(instruments, [EXPRESSION], start, end, freq="day").iloc[:, 0]
+    if INTEGRITY_VERSION == "t1_open":
+        # W5: 信号只能用 T-1 及之前的数据；T 日开盘成交，消除当日收盘偷价。
+        scores = scores.groupby(level="instrument").shift(1)
+        deal_price = "open"
+    else:
+        deal_price = "close"
     ascending = STRATEGY_KWARGS["signal_direction"] == "asc"
     signal = scores.groupby(level="datetime").rank(ascending=ascending, pct=True)
 
@@ -102,6 +185,7 @@ def run():
         n_drop=STRATEGY_KWARGS["n_drop"],
     )
     cost = SPEC.get("cost", {})
+    slippage = float(cost.get("slippage_bps", 0.0)) / 10000.0
     # backtest_daily() 是 qlib 0.9.7 的兼容封装：内部构造 SimulatorExecutor，
     # 返回 (report_df, positions)，report_df 含 return / cost / bench / turnover 列。
     benchmark = SPEC.get("benchmark", "csi300")
@@ -115,10 +199,13 @@ def run():
         benchmark=benchmark,
         exchange_kwargs={
             "freq": "day",
-            "open_cost": cost.get("open_cost", 0.001),
-            "close_cost": cost.get("close_cost", 0.001),
+            "open_cost": cost.get("open_cost", 0.001) + slippage,
+            "close_cost": cost.get("close_cost", 0.001) + slippage,
             "min_cost": cost.get("min_cost", 5.0),
-            "deal_price": "close",
+            "deal_price": deal_price,
+            "limit_threshold": _status_limit_threshold(
+                instruments, end, cost.get("limit_threshold", 0.095)
+            ),
         },
     )
 

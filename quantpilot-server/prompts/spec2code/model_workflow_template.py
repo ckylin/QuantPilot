@@ -1,6 +1,10 @@
 # ============ GENERATED_BLOCK (START) — 由模型注册表注入 ============
 # 预测模型任务：SPEC + 模型工厂（imports/constructor）均来自注册表声明。
 SPEC = {{SPEC_DICT}}
+INTEGRITY_VERSION = {{INTEGRITY_VERSION}}
+PROVIDER_URI = {{PROVIDER_URI}}
+CACHE_DIR = {{CACHE_DIR}}
+STATUS_PATH = {{STATUS_PATH}}
 {{MODEL_IMPORTS}}
 
 def build_model():
@@ -47,6 +51,55 @@ def _json_safe(obj):
     return obj
 
 
+def _load_market_status(end):
+    """W9: 读取 L0 状态快照；读不到就返回空表，保持旧行为。"""
+    try:
+        status = pd.read_parquet(STATUS_PATH)
+    except Exception:
+        return pd.DataFrame()
+    if status.empty or "trade_date" not in status.columns:
+        return status
+    status = status[status["trade_date"].astype(str) <= str(end)[:10]]
+    if status.empty:
+        return status
+    latest = status["trade_date"].astype(str).max()
+    return status[status["trade_date"].astype(str) == latest]
+
+
+def _apply_status_to_scores(pred_score, end):
+    status = _load_market_status(end)
+    if (status.empty or "symbol" not in status.columns
+            or not hasattr(pred_score.index, "names")
+            or "instrument" not in pred_score.index.names):
+        return pred_score
+    allowed = set(
+        status.loc[status["suspended"].astype(bool) == False, "symbol"].astype(str)
+    )
+    mask = pred_score.index.get_level_values("instrument").astype(str).isin(allowed)
+    return pred_score[mask] if mask.any() else pred_score
+
+
+def _status_limit_threshold(end, default, symbols=None):
+    status = _load_market_status(end)
+    if status.empty or "symbol" not in status.columns:
+        return default
+
+    def _limit(row):
+        if bool(row.get("is_st", False)):
+            return 0.05
+        code = str(row["symbol"]).upper()
+        board = str(row.get("board", "")).upper()
+        if board == "BJ" or code.startswith("BJ"):
+            return 0.30
+        if board in {"CYB", "KC", "GEM", "STAR"} or code.startswith("SZ30") or code.startswith("SH688"):
+            return 0.20
+        return 0.10
+
+    limits = {str(row["symbol"]): _limit(row) for _, row in status.iterrows()}
+    chosen = [limits[str(s)] for s in (symbols or []) if str(s) in limits]
+    return min(chosen) if chosen else default
+
+
 def _build_dataset(spec):
     """按 Spec 构造 qlib DatasetH。alpha158 用内置因子；custom 用表达式构造 DataHandlerLP。"""
     model_cfg = spec["signal"]["model"]
@@ -77,7 +130,7 @@ def _build_dataset(spec):
         # 自定义表达式数据集：用 QlibDataLoader 的标准 config 构造 DataHandlerLP。
         # config 格式: {"feature": [表达式列表], "label": [标签表达式]}
         signals = list(model_cfg["signals"])
-        label = model_cfg.get("label") or "Ref($close,-2)/Ref($close,-1)-1"
+        label = model_cfg.get("label") or "Ref($adjclose,-2)/Ref($adjclose,-1)-1"
         feature_names = ["F%d" % i for i in range(len(signals))]
         handler = DataHandlerLP(
             instruments=instruments,
@@ -97,8 +150,26 @@ def _build_dataset(spec):
     return DatasetH(handler=handler, segments=segments), segments
 
 
+def _init_qlib():
+    """W8: 路径来自生成块变量；缓存按快照目录隔离。"""
+    kwargs = {"provider_uri": PROVIDER_URI, "region": REG_CN}
+    if CACHE_DIR:
+        try:
+            qlib.init(
+                **kwargs,
+                expression_cache={"class": "DiskExpressionCache",
+                                  "kwargs": {"cache_dir": CACHE_DIR}},
+                dataset_cache={"class": "DiskDatasetCache",
+                               "kwargs": {"cache_dir": CACHE_DIR}},
+            )
+            return
+        except TypeError:
+            pass
+    qlib.init(**kwargs)
+
+
 def run():
-    qlib.init(provider_uri="/data/qlib", region=REG_CN)
+    _init_qlib()
 
     spec = SPEC
     dataset, segments = _build_dataset(spec)
@@ -118,6 +189,18 @@ def run():
             pred_score = pred_score.iloc[:, [0]]
             pred_score.columns = ["score"]
 
+    if (INTEGRITY_VERSION == "t1_open"
+            and hasattr(pred_score.index, "names")
+            and "instrument" in pred_score.index.names):
+        # W5: 模型预测的是下一期收益，回测信号须滞后一期后按次日开盘成交。
+        pred_score = pred_score.groupby(level="instrument").shift(1)
+
+    pred_score = _apply_status_to_scores(pred_score, segments["test"][1])
+    score_symbols = []
+    if (hasattr(pred_score.index, "names")
+            and "instrument" in pred_score.index.names):
+        score_symbols = list(pred_score.index.get_level_values("instrument"))
+
     # ---- qlib 原生组合回测：预测分数直接作为信号 ----
     pf = spec["portfolio"]
     strategy = TopkDropoutStrategy(
@@ -126,6 +209,8 @@ def run():
         n_drop=pf.get("n_drop") or max(1, pf["topk"] // 5),
     )
     cost = spec.get("cost", {})
+    slippage = float(cost.get("slippage_bps", 0.0)) / 10000.0
+    deal_price = "open" if INTEGRITY_VERSION == "t1_open" else "close"
     benchmark = spec.get("benchmark", "csi300")
     if benchmark in ("csi300", "csi500", "csi1000"):
         benchmark = {"csi300": "SH000300", "csi500": "SH000905", "csi1000": "SH000852"}[benchmark]
@@ -147,11 +232,13 @@ def run():
         benchmark=benchmark,
         exchange_kwargs={
             "freq": "day",
-            "open_cost": cost.get("open_cost", 0.001),
-            "close_cost": cost.get("close_cost", 0.001),
+            "open_cost": cost.get("open_cost", 0.001) + slippage,
+            "close_cost": cost.get("close_cost", 0.001) + slippage,
             "min_cost": cost.get("min_cost", 5.0),
-            "deal_price": "close",
-            "limit_threshold": 0.095,
+            "deal_price": deal_price,
+            "limit_threshold": _status_limit_threshold(
+                test_end, cost.get("limit_threshold", 0.095), score_symbols
+            ),
         },
     )
     ret = report["return"]

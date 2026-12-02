@@ -7,6 +7,7 @@ import pprint
 from typing import Any
 
 from app.core.config import settings
+from app.data.lake import DEFAULT_LAKE_ROOT
 from app.schemas import StrategySpec
 from app.services.llm.ast_guard import GENERATED_END, GENERATED_START, check_code
 from app.services.llm.prompt_loader import PromptLoader, strip_markdown_fence
@@ -34,6 +35,10 @@ class CodeGenerator:
         return {
             "spec_json": json.dumps(spec.model_dump(mode="json"), ensure_ascii=False, indent=2),
             "code_template": self.prompts.code_template(spec.signal.type),
+            "integrity_version": settings.backtest_integrity_version,
+            "provider_uri": settings.qlib_provider_uri,
+            "cache_dir": settings.qlib_cache_dir,
+            "status_path": str(DEFAULT_LAKE_ROOT / "status"),
         }
 
     def generate(self, spec: StrategySpec) -> tuple[str, dict[str, Any]]:
@@ -61,7 +66,7 @@ class CodeGenerator:
 
         raise CodeRejectedError(attempts=attempts, errors=errors)
 
-    def render_deterministic(self, spec: StrategySpec) -> str:
+    def render_deterministic(self, spec: StrategySpec, provider_uri: str | None = None) -> str:
         """Render the template directly from the Spec without calling the LLM.
 
         Useful for Phase 0 sandbox-chain validation and as a fallback when the
@@ -76,6 +81,11 @@ class CodeGenerator:
         # json.dumps would write null/true/false and break Python syntax.
         values = {
             "SPEC_DICT": pprint.pformat(spec.model_dump(mode="json"), indent=2, sort_dicts=False),
+            "INTEGRITY_VERSION": repr(settings.backtest_integrity_version),
+            # podman runner 由 TaskService 传入容器内挂载点；直接调用时保留配置值。
+            "PROVIDER_URI": repr(provider_uri or settings.qlib_provider_uri),
+            "CACHE_DIR": repr(settings.qlib_cache_dir),
+            "STATUS_PATH": repr(str(DEFAULT_LAKE_ROOT / "status")),
         }
         if spec.signal.type == "model":
             # 模型构造代码来自 ModelRegistry —— 加新模型无需改模板/AST/镜像。
