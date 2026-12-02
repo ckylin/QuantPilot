@@ -11,11 +11,11 @@ import pytest
 # Make ``app`` importable when pytest is launched from the repo root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# 测试永远不碰真实数据库。开发机的 .env 一旦配了 QP_DATABASE_URL，
-# 涉及 create_app() 的用例就会去连那台 PG：本机没起库时卡在连接超时，
-# 起了库则污染真实数据。这里在 import app 之前把地址清空，
-# 需要库的用例自己调 configure_database("sqlite://") 显式指定。
-os.environ["QP_DATABASE_URL"] = ""
+# 测试永远不碰真实数据库。默认配置已经是 SQLite 文件（.cache/quantpilot.db），
+# 若沿用它，用例之间会共享脏数据、并在仓库里留下文件。这里在 import app 之前
+# 显式关闭 SQL 存储（"none" = 内存仓储），需要库的用例自己调
+# configure_database("sqlite://") 指定内存库。
+os.environ["QP_DATABASE_URL"] = "none"
 
 BASE_SPEC = {
     "spec_version": "0.1",
@@ -43,3 +43,27 @@ def base_spec() -> dict:
     import copy
 
     return copy.deepcopy(BASE_SPEC)
+
+
+@pytest.fixture
+def tmp_data_dir(tmp_path: Path) -> Path:
+    """最小 qlib 风格数据目录，供 W1/W2 等非真实数据测试复用。
+
+    不触碰仓库里的 sandbox/data，也不依赖真实行情文件。
+    """
+    import struct
+
+    data_dir = tmp_path / "cn_data"
+    (data_dir / "calendars").mkdir(parents=True)
+    (data_dir / "instruments").mkdir()
+    (data_dir / "features" / "SH600000").mkdir(parents=True)
+    (data_dir / "calendars" / "day.txt").write_text(
+        "2024-01-02\n2024-01-03\n", encoding="utf-8"
+    )
+    (data_dir / "instruments" / "all.txt").write_text("SH600000\n", encoding="utf-8")
+    for field in ("open", "high", "low", "close", "volume", "amount",
+                  "vwap", "adjclose", "factor"):
+        (data_dir / "features" / "SH600000" / f"{field}.day.bin").write_bytes(
+            struct.pack("<ff", 10.0, 10.5)
+        )
+    return data_dir

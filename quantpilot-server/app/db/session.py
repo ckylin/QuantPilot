@@ -1,7 +1,8 @@
-"""Database engine / session management.
+"""Engine / session 便捷入口（兼容门面）。
 
-Production uses PostgreSQL via ``QP_DATABASE_URL``. Tests can point the same
-code at SQLite in-memory by calling ``configure_database("sqlite://")``.
+真正的后端抽象在 ``app.db.backend``：方言识别、URL 归一化、连接池、SQLite
+PRAGMA、可达性探测都在那里。这里保留历史函数名，避免调用方与测试大改；
+新代码请直接使用 ``get_database()``。
 """
 
 from __future__ import annotations
@@ -9,79 +10,96 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.core.config import settings
-from app.db.models import Base
+from app.db.backend import (
+    DatabaseBackend,
+    DatabaseConfigError,
+    DatabaseTarget,
+    build_database,
+    create_engine_for,
+    database_available,  # noqa: F401 - 兼容旧导入路径
+    get_database,
+    reset_database_state,
+    set_database,
+)
 
-_engine: Engine | None = None
-_session_factory: sessionmaker[Session] | None = None
+__all__ = [
+    "configure_database",
+    "database_available",
+    "get_database",
+    "get_engine",
+    "get_session_factory",
+    "init_db",
+    "make_engine",
+    "reset_database",
+    "session_scope",
+]
 
 
 def make_engine(url: str, echo: bool = False) -> Engine:
-    if url.startswith("sqlite"):
-        return create_engine(
-            url,
-            connect_args={"check_same_thread": False} if ":memory:" in url else {},
-            poolclass=StaticPool,
-            echo=echo,
-            future=True,
-        )
-    return create_engine(url, pool_pre_ping=True, echo=echo, future=True)
+    """按 URL 建引擎（不安装为全局单例）。"""
+    target = DatabaseTarget.parse(url)
+    if target is None:
+        raise DatabaseConfigError("该 URL 表示关闭数据库，无法创建引擎。")
+    return create_engine_for(target, echo=echo)
 
 
 def configure_database(url: str | None = None, echo: bool | None = None) -> Engine | None:
-    """(Re)configure the global engine. Passing no URL disables SQL storage."""
-    global _engine, _session_factory
-    resolved = url if url is not None else settings.database_url
-    if not resolved:
-        _engine, _session_factory = None, None
-        return None
-    if echo is None:
-        echo = settings.db_echo
-    _engine = make_engine(resolved, echo=echo)
-    _session_factory = sessionmaker(bind=_engine, autoflush=False, expire_on_commit=False)
-    return _engine
+    """(重新)配置全局后端。``url`` 省略时取 ``settings.database_url``。
+
+    返回引擎；返回 ``None`` 表示当前配置不使用 SQL 存储。
+    """
+    resolved = settings.database_url if url is None else url
+    backend = build_database(resolved, echo=settings.db_echo if echo is None else echo)
+    set_database(backend)
+    return backend.engine if backend is not None else None
 
 
 def get_engine() -> Engine:
-    if _engine is None:
-        configure_database()
-    if _engine is None:
+    backend = get_database()
+    if backend is None:
         raise RuntimeError(
-            "未配置数据库。请设置 QP_DATABASE_URL，或在测试中调用 configure_database('sqlite://')。"
+            "当前配置未启用数据库（QP_DATABASE_URL=none）。"
+            "请设置 QP_DATABASE_URL，或在测试中调用 configure_database('sqlite://')。"
         )
-    return _engine
+    return backend.engine
 
 
 def get_session_factory() -> sessionmaker[Session]:
-    if _session_factory is None:
-        get_engine()
-    assert _session_factory is not None
-    return _session_factory
+    backend = get_database()
+    if backend is None:
+        raise RuntimeError(
+            "当前配置未启用数据库（QP_DATABASE_URL=none）。"
+            "请设置 QP_DATABASE_URL，或在测试中调用 configure_database('sqlite://')。"
+        )
+    return backend.session_factory
 
 
 @contextmanager
 def session_scope() -> Iterator[Session]:
-    session = get_session_factory()()
-    try:
+    backend: DatabaseBackend | None = get_database()
+    if backend is None:
+        raise RuntimeError("当前配置未启用数据库，无法开启会话。")
+    with backend.session() as session:
         yield session
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
-    finally:
-        session.close()
 
 
 def init_db(engine: Engine | None = None) -> None:
-    """Create tables if they do not exist (idempotent)."""
-    Base.metadata.create_all(bind=engine or get_engine())
+    """建表并校验 schema 版本（幂等）。"""
+    if engine is not None:
+        from app.db.schema import ensure_schema
+
+        ensure_schema(engine)
+        return
+    backend = get_database()
+    if backend is None:
+        raise RuntimeError("当前配置未启用数据库，无法初始化 schema。")
+    backend.ensure_schema()
 
 
 def reset_database() -> None:
-    """Test helper: drop global engine/session state."""
-    global _engine, _session_factory
-    _engine, _session_factory = None, None
+    """测试辅助：释放引擎、清空单例与可达性缓存。"""
+    reset_database_state()

@@ -154,9 +154,9 @@ def test_ingest_produces_report(svc):
 # ---- 目录 / 检索 / 血缘 ---------------------------------------------------
 
 def test_seed_catalog_populated(svc):
-    assert len(svc.catalog.datasources()) == 1
+    assert len(svc.catalog.datasources()) == 4  # 行情 + 财报 + 资金流 + 舆情
     assert len(svc.catalog.universes()) == 3
-    assert len(svc.catalog.factors()) == 6
+    assert len(svc.catalog.factors()) == 20  # 6 原始 + 4 后复权 + 6 财报 + 3 资金流 + 1 舆情
     assert len(svc.catalog.datasets()) == 2
 
 
@@ -243,8 +243,8 @@ def test_quality_gate_blocks_dataset_resolution(svc):
         svc.resolve_dataset("dataset://momentum_cn")
 
 
-def test_prompt_catalog_ranks_by_ir(svc):
+def test_prompt_catalog_shows_factors_without_fake_ir(svc):
     text = svc.factor_catalog_prompt()
     lines = [l for l in text.splitlines() if l.startswith("- ")]
-    # 第一行应是 ICIR 最高的 momentum_20d (0.50)
-    assert "momentum_20d" in lines[0]
+    assert any("momentum_20d" in line for line in lines)
+    assert "IC=n/a" in text  # 未经真实评测，不展示示意绩效

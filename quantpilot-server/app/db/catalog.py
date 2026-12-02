@@ -57,3 +57,7 @@ class PgAssetCatalog(AssetCatalog):
 
     def clear(self) -> None:
         self.repo.clear()
+
+
+# 方言无关别名（历史名称 PgAssetCatalog 保留）
+SqlAssetCatalog = PgAssetCatalog

@@ -108,7 +108,7 @@ _service: DataService | None = None
 def get_data_service() -> DataService:
     global _service
     if _service is None:
-        # 配置 QP_DATABASE_URL 时自动切到 PG 仓储；否则保持内存实现。
+        # 数据库可用时走 SQL 仓储（默认 SQLite，可切 PostgreSQL）；否则保持内存实现。
         from app.db.factories import build_data_service
         _service = build_data_service()
     return _service

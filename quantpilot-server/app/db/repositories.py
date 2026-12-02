@@ -1,7 +1,8 @@
 """Storage repositories for data assets and the import/review workflow.
 
-``Pg*`` implementations are used when QP_DATABASE_URL is configured; the
-in-memory import repository keeps local/offline runs and tests dependency-free.
+``Sql*`` (historically ``Pg*``) implementations run on whichever backend
+``app.db.backend`` selected — SQLite by default, PostgreSQL for production.
+The in-memory implementations keep offline runs and tests dependency-free.
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ from app.db.models import (
     ImportBatchRow,
     LineageRow,
     QualityRow,
+    StrategyResultRow,
+    TaskRow,
 )
 
 _ASSET_FACTORIES = {
@@ -323,3 +326,163 @@ class MemoryImportBatchRepository:
     def _detail(item: dict[str, Any]) -> dict[str, Any]:
         return {k: copy.deepcopy(v) for k, v in item.items()
                 if k not in ("raw_bytes", "normalized_bytes")}
+
+
+# ---------------------------------------------------------------------------
+# W10 — persistent task / result archive
+# ---------------------------------------------------------------------------
+
+class ResultArchive(Protocol):
+    def save(self, task: dict[str, Any], spec: dict[str, Any],
+             result: dict[str, Any]) -> None: ...
+    def get_task(self, task_id: str) -> dict[str, Any] | None: ...
+    def get_result(self, task_id: str) -> dict[str, Any] | None: ...
+    def list_by_snapshot(self, snapshot_id: str,
+                         limit: int = 50) -> list[dict[str, Any]]: ...
+
+
+def _as_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+class PgResultArchive:
+    """PostgreSQL/SQLite archive for tasks and backtest results."""
+
+    def __init__(self, session_factory: sessionmaker[Session]):
+        self._sf = session_factory
+
+    def save(self, task: dict[str, Any], spec: dict[str, Any],
+             result: dict[str, Any]) -> None:
+        task_id = str(task["task_id"])
+        strategy_id = str(result.get("strategy_id") or f"STR-{task_id[-6:]}")
+        now = datetime.now()
+        with self._sf() as s:
+            task_row = s.get(TaskRow, task_id)
+            task_values = {
+                "status": str(task.get("status", "unknown")),
+                "stage": str(task.get("stage", "")),
+                "intent": str(task.get("intent", "")),
+                "spec": spec,
+                "error": task.get("error"),
+                "progress": int(task.get("progress", 0)),
+                "finished_at": _as_datetime(task.get("finished_at")),
+                "updated_at": now,
+            }
+            if task_row is None:
+                s.add(TaskRow(task_id=task_id,
+                              created_at=_as_datetime(task.get("created_at")) or now,
+                              **task_values))
+            else:
+                for key, value in task_values.items():
+                    setattr(task_row, key, value)
+
+            result_row = s.get(StrategyResultRow, strategy_id)
+            result_values = {
+                "task_id": task_id,
+                "name": str(spec.get("meta", {}).get("name", "")),
+                "intent": str(task.get("intent", "")),
+                "spec": spec,
+                "result": result,
+                "data_snapshot_id": str(result.get("data_snapshot_id", "unknown")),
+                "integrity_version": str(result.get("backtest_integrity_version", "legacy")),
+                "favorite": bool(task.get("favorite", False)),
+            }
+            if result_row is None:
+                s.add(StrategyResultRow(strategy_id=strategy_id, created_at=now,
+                                        **result_values))
+            else:
+                for key, value in result_values.items():
+                    setattr(result_row, key, value)
+            s.commit()
+
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        with self._sf() as s:
+            row = s.get(TaskRow, task_id)
+            if row is None:
+                return None
+            return {
+                "task_id": row.task_id,
+                "status": row.status,
+                "stage": row.stage,
+                "intent": row.intent,
+                "spec": row.spec,
+                "error": row.error,
+                "progress": row.progress,
+                "created_at": _iso(row.created_at),
+                "updated_at": _iso(row.updated_at),
+                "finished_at": _iso(row.finished_at),
+            }
+
+    def get_result(self, task_id: str) -> dict[str, Any] | None:
+        with self._sf() as s:
+            row = s.scalars(
+                select(StrategyResultRow).where(StrategyResultRow.task_id == task_id)
+            ).first()
+            return copy.deepcopy(row.result) if row else None
+
+    def list_by_snapshot(self, snapshot_id: str,
+                         limit: int = 50) -> list[dict[str, Any]]:
+        with self._sf() as s:
+            rows = s.scalars(
+                select(StrategyResultRow)
+                .where(StrategyResultRow.data_snapshot_id == snapshot_id)
+                .order_by(StrategyResultRow.created_at.desc())
+                .limit(limit)
+            ).all()
+            return [copy.deepcopy(row.result) for row in rows]
+
+
+class MemoryResultArchive:
+    """Offline/test archive with the same contract as PgResultArchive."""
+
+    def __init__(self):
+        self._tasks: dict[str, dict[str, Any]] = {}
+        self._results: dict[str, dict[str, Any]] = {}
+        self._lock = threading.RLock()
+
+    def save(self, task: dict[str, Any], spec: dict[str, Any],
+             result: dict[str, Any]) -> None:
+        with self._lock:
+            task_id = str(task["task_id"])
+            self._tasks[task_id] = copy.deepcopy(task)
+            self._results[task_id] = copy.deepcopy(result)
+
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            item = self._tasks.get(task_id)
+            return copy.deepcopy(item) if item else None
+
+    def get_result(self, task_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            item = self._results.get(task_id)
+            return copy.deepcopy(item) if item else None
+
+    def list_by_snapshot(self, snapshot_id: str,
+                         limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            items = [
+                result for result in self._results.values()
+                if result.get("data_snapshot_id") == snapshot_id
+            ]
+            return [copy.deepcopy(item) for item in items[:limit]]
+
+
+# ---------------------------------------------------------------------------
+# 方言无关的别名
+# ---------------------------------------------------------------------------
+# 这些实现跑在 SQLAlchemy 之上，SQLite 与 PostgreSQL 通用；``Pg*`` 是历史名称，
+# 保留以免破坏既有导入。新代码请用 ``Sql*``。
+SqlAssetRepository = PgAssetRepository
+SqlImportBatchRepository = PgImportBatchRepository
+SqlResultArchive = PgResultArchive
