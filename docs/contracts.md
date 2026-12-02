@@ -91,7 +91,9 @@
 
 单一数据源：`prompts/operators.yaml`（校验与 prompt 共用）。
 
-**数据字段**：`$open` `$close` `$high` `$low` `$volume` `$vwap` `$amount` `$factor`
+**数据字段**：`$open` `$close` `$high` `$low` `$volume` `$vwap` `$amount` `$factor` `$adjclose`
+
+**复权口径（W4）**：新数据集的 `label` 默认用后复权价 `$adjclose`；旧数据集显式保留 `Ref($close,-2)/Ref($close,-1)-1`，新增因子使用 `*_adj` 后缀，避免静默改变历史结果语义。
 
 | 算子 | 含义 | 示例 |
 |---|---|---|

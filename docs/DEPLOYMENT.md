@@ -96,8 +96,10 @@ podman machine list      # 确认 LAST UP 非空
 | `QP_QLIB_PROVIDER_URI` | `/data/qlib` | 容器内挂载点；Windows 填宿主机原生路径 |
 | `QP_PODMAN_BIN` | 空 | podman.exe 绝对路径 |
 | **存储** | | |
-| `QP_DATABASE_URL` | 空 | 空 = 内存（重启即丢）；见 §5 |
+| `QP_DATABASE_URL` | `sqlite:///./.cache/quantpilot.db` | 默认 SQLite；PG 见 §5；`none` = 内存 |
+| `QP_DB_STRICT` | `false` | `true` = 库不可达直接报错（生产建议），`false` = 降级内存并告警 |
 | `QP_DB_ECHO` | `false` | 打印 SQL |
+| `QP_DB_POOL_SIZE` / `QP_DB_POOL_TIMEOUT` / `QP_DB_CONNECT_TIMEOUT` | `5` / `3` / `3` | 连接池大小 / 取连接超时（秒） / 连接超时（秒） |
 | `QP_IMPORT_MAX_BYTES` | `10485760` | CSV 上传上限（10 MB） |
 | **观察期** | | |
 | `QP_TRACK_ACTIVE_LIMIT` | `3` | 同时观察上限（注意力约束，不是算力） |
@@ -245,9 +247,46 @@ Linux 直接用 `bash sandbox/run_sandbox.sh <solution.py> <task_id> <timeout>`�
 
 ---
 
-## 5. 本地 PostgreSQL（podman）
+## 5. 存储：默认 SQLite，可切 PostgreSQL
 
-数据工坊资产、导入审核、观察期账本都要落库。`QP_DATABASE_URL` 留空时走内存，重启即丢。
+数据工坊资产、导入审核、观察期账本、任务与回测结果都要落库。数据库差异全部封装在
+`app/db/backend.py`，业务代码只认 `get_database()`，**换库只改一行配置**。
+
+### 5.1 SQLite（默认，零运维）
+
+```env
+QP_DATABASE_URL=sqlite:///./.cache/quantpilot.db
+```
+
+- 相对路径按 `quantpilot-server/` 解析，首次启动自动建目录与表；
+- 已开启 WAL + `busy_timeout=30s` + `foreign_keys=ON`，可承受单机并发读、串行写；
+- 备份就是复制文件：`.cache/quantpilot.db`（连同 `-wal` / `-shm`，或先停服务）；
+- 适合单机部署与试运行；多实例、多写者或需要在线备份时切 PostgreSQL。
+
+查看状态 / 初始化：
+
+```bash
+python -m app.db.cli status          # 方言、地址、可达性、schema 版本、表清单
+python -m app.db.cli init-db --seed  # 建表 + 预置资产（幂等）
+```
+
+### 5.2 PostgreSQL（对接生产）
+
+> 完整的抽象契约、存量迁移脚本、方言差异与验收清单见
+> [数据库层抽象与 PostgreSQL 对接](database-abstraction.md)；本节只给最短可执行路径。
+
+**一条命令跑完对接（Step 0-4）**：
+
+```bash
+cd quantpilot-server
+./scripts/pg_setup.sh            # 检查 → 起库 → 写 .env → 建表 → 验证
+./scripts/pg_setup.sh --migrate  # 追加：迁移 SQLite 存量数据
+./scripts/pg_setup.sh --regress  # 追加：全量测试 + 端到端验收
+./scripts/pg_setup.sh --rollback # 回滚到 SQLite
+./scripts/pg_setup.sh --dry-run  # 只看计划
+```
+
+需要单独操作数据库时用底层脚本：
 
 ```bash
 cd quantpilot-server
@@ -258,17 +297,26 @@ cd quantpilot-server
 ./scripts/pg.sh reset --yes   # 删容器 + 删数据卷（不可恢复）
 ```
 
-连接串写进 `.env`：
+把 `.env` 里的连接串换掉即可（代码与模型不用动）：
 
 ```env
 QP_DATABASE_URL=postgresql+psycopg://quantpilot:quantpilot_dev@127.0.0.1:5432/quantpilot
+QP_DB_STRICT=true
 ```
 
-建表（幂等，含种子数据）：
+`postgres://` / `postgresql://` 会自动归一化成 `postgresql+psycopg://`（驱动只有 psycopg3）。
+JSON 列在 PG 上自动使用 `JSONB`，SQLite 上仍是 JSON。建表与校验：
 
 ```bash
 python -m app.db.cli init-db --seed
 ```
+
+迁移路径要点：
+
+1. 先 `sqlite3 .cache/quantpilot.db .dump` 留底，再切连接串；
+2. `init-db` 只建缺失的表，不做数据搬运；存量数据需按业务表导入（资产/任务/结果三张主表优先）；
+3. schema 版本写在 `qp_schema_meta`，版本不匹配会直接报错而不是静默改表；结构变更须递增
+   `app/db/schema.py` 的 `SCHEMA_VERSION` 并提供迁移。
 
 **三个设计取舍**：
 
@@ -296,7 +344,7 @@ python -m app.db.cli init-db --seed
 | 数据目录校验失败 | 未跑 `prepare_data.sh`，或 tar 层级不对 | 解压必须 `--strip-components=1` |
 | 执行超时 | 表达式过于复杂 | 增大 `QP_TIMEOUT_SEC`；查 `signal.expression` 嵌套深度 |
 | 改了 JS/CSS 不生效 | 浏览器缓存 | 加/改 `?v=N` 版本号 |
-| **测试卡死不动** | 开发机 `.env` 配了 `QP_DATABASE_URL`，测试去连库 | 已修：`tests/conftest.py` 强制清空该变量。若仍卡，查是否有测试绕过 conftest |
+| **测试卡死不动 / 脏数据** | 开发机 `.env` 指向真实库，测试连了它 | 已修：`tests/conftest.py` 在 import app 前把 `QP_DATABASE_URL` 置为 `none`（内存仓储）。若仍出现，查是否有测试绕过 conftest |
 | 结果页出现"本地演示数据"横幅 | 后端没连上或沙箱不可用 | 按横幅提示排查；**这不是 bug，是故意不静默** |
 | 观察期"跑今天"返回 `ok=false` | 日更行情管道未接入 | 预期行为（P1.6 只有骨架），不是故障 |
 

@@ -22,15 +22,15 @@ QuantPilot/
 │   ├── prompts/             # Prompt 模板 + few-shot + 代码模板
 │   ├── sandbox/             # Containerfile + podman 脚本 + 数据
 │   ├── scripts/             # pg.sh 等本地运维脚本
-│   └── tests/               # 160 个测试
+│   └── tests/               # 239 个测试
 ├── quantpilot-h5/           # H5 唯一客户端（原生 JS，离线可用，Phase 3 转 PWA）
 │   └── js/intent.js         # 前端同构语义层：模板/向导/一句话 → IntentFrame
-└── docs/                    # 只有三份：设计基线 / 操作手册 / 契约
+└── docs/                    # 设计 / 使用 / 部署 / 契约 / 数据库对接
 ```
 
 ## 文档索引
 
-只有四份，按读者分：
+按读者分：
 
 | 文档 | 读者 | 说明 |
 |------|------|------|
@@ -38,6 +38,7 @@ QuantPilot/
 | [使用手册](docs/USER-GUIDE.md) | **用产品的人** | 三个入口怎么用、结果页每块怎么读、怎么判断结果可不可信、能接住什么 |
 | [部署手册](docs/DEPLOYMENT.md) | 装环境的人 | 环境、配置、启动、沙箱、本地 PG、14 条排错、部署验收 |
 | [契约速查](docs/contracts.md) | 写代码的人 | StrategySpec 字段、Result 结构、API 端点、状态机 |
+| [数据库层与 PostgreSQL 对接](docs/database-abstraction.md) | 运维 / 后端 | 抽象边界与代码契约、默认 SQLite、切 PG 步骤、存量迁移、方言差异、验收清单 |
 
 > 旧文档已合并删除，留档在 `.workbuddy/archive/2026-11-24-docs-consolidation/`。
 
@@ -65,7 +66,7 @@ powershell -ExecutionPolicy Bypass -File sandbox\run_acceptance.ps1      # 10 �
 - ✅ 服务端骨架、契约、AI 生成、AST 守卫、沙箱执行器
 - ✅ 数据工坊、模型工坊（130 测试通过）
 - ✅ 零代码意图层（LLM 只理解不写代码，`POST /intents/parse`）
-- ✅ 数据平台后端：PostgreSQL 持久化 + CSV 导入审核 API
+- ✅ 数据平台后端：默认 SQLite 持久化（可一行配置切 PostgreSQL）+ CSV 导入审核 API
 - ✅ H5 demo（含因子中心、预测模型、真实 API 接入）
 - ✅ H5 三入口：模板卡 / 三问向导 / 「我理解成了这样」确认卡，统一收敛到 IntentFrame
 - ✅ 可加到手机主屏（PWA manifest + 图标 + standalone 适配）；**不做原生 App，H5 即客户端**
