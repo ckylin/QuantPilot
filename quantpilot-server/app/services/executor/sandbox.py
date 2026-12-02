@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import uuid
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
@@ -87,8 +88,14 @@ class SandboxExecutor:
             return CONTAINER_QLIB_PROVIDER_URI
         return str(self.data_dir)
 
-    def _preflight_error(self) -> str | None:
-        """Block execution when the qlib data directory is unhealthy."""
+    def _preflight_error(self, as_of: date | None = None) -> str | None:
+        """Block execution when the qlib data directory is unhealthy.
+
+        ``as_of`` 是回测窗口的结束日。新鲜度必须以它为准，而不是墙上时钟：
+        回测跑的是固定历史区间（如 2020-2024），只要数据覆盖到区间末日就够用，
+        不该因为"今天比数据末日晚 8 天"被误判为陈旧而阻断。真正的保护仍在——
+        若回测区间末日超出了数据末日，lag 会变正并照常触发 stale 阻断。
+        """
         from app.core.config import settings
 
         if not settings.qlib_preflight_enabled:
@@ -109,6 +116,7 @@ class SandboxExecutor:
             report = check_qlib(
                 self.data_dir,
                 manifest=manifest,
+                today=as_of,
                 warn_days=settings.stale_days_warn,
                 block_days=settings.stale_days_block,
                 require_fresh=self.require_fresh,
@@ -124,9 +132,13 @@ class SandboxExecutor:
             return f"qlib 数据门禁执行失败: {exc}"
         return None
 
-    def execute(self, code: str, task_id: str | None = None) -> ExecutionResult:
+    def execute(self, code: str, task_id: str | None = None,
+                as_of: date | None = None) -> ExecutionResult:
+        """Run generated code. ``as_of`` = backtest window end, used as the
+        freshness reference so fixed historical backtests aren't judged stale
+        against wall-clock time."""
         task_id = task_id or uuid.uuid4().hex[:12]
-        preflight = self._preflight_error()
+        preflight = self._preflight_error(as_of)
         if preflight:
             return ExecutionResult(
                 success=False,

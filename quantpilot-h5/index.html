@@ -408,7 +408,8 @@
   </div>
 
   <!-- 后端 API 地址：留空则纯前端 mock（离线 demo）；填 http://host:8000 走真实接口 -->
-  <script>window.QP_CONFIG = { apiBase: 'http://127.0.0.1:8000', deviceId: 'h5-demo' };</script>
+  <!-- apiToken：服务端开启 QP_AUTH_ENABLED 时必填；本地默认关闭鉴权故留空 -->
+  <script>window.QP_CONFIG = { apiBase: 'http://127.0.0.1:8000', deviceId: 'h5-demo', apiToken: '' };</script>
   <script src="js/storage.js?v=1"></script>
   <script src="js/mock.js?v=3"></script>
   <script src="js/intent.js?v=2"></script>

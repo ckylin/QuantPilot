@@ -161,9 +161,12 @@ class TaskService:
                 raise RuntimeError(f"生成代码未通过 AST 检查: {errors}")
             self._set_stage(task_id, "running", "code")
 
-            # 沙箱执行
+            # 沙箱执行。新鲜度以回测区间末日为准：固定历史区间（如 2020-2024）
+            # 只要数据覆盖到 end 就够用，不该拿墙上时钟误判为陈旧。
             self._set_stage(task_id, "running", "backtest")
-            execution = self.executor.execute(code, task_id=task_id)
+            execution = self.executor.execute(
+                code, task_id=task_id, as_of=spec.date_range.end
+            )
             if not execution.success:
                 raise RuntimeError(f"回测执行失败: {'; '.join(execution.errors)}")
 
@@ -223,7 +226,13 @@ class TaskService:
         from app.services.intent import FrameCompiler, IntentFrame
 
         frame = IntentFrame.model_validate(task["frame"])
-        compiled = FrameCompiler().compile(frame, intent=task["intent"])
+        # 回测末日封顶到数据末日：不能排到没有行情的将来日期。
+        from app.data.snapshot import data_last_date
+        data_dir = getattr(self.executor, "data_dir", None)
+        last = data_last_date(data_dir, settings.data_snapshot_path or None)
+        compiled = FrameCompiler().compile(
+            frame, intent=task["intent"], data_last=last
+        )
         plan = {
             "card": compiled.card,
             "assumptions": compiled.assumptions,

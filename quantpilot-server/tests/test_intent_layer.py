@@ -81,6 +81,25 @@ def test_compiler_builds_valid_spec():
     assert compiled.card["多久换"] == "每周"
 
 
+def test_compiler_caps_backtest_end_at_data_last():
+    """回测末日不得超过行情数据末日，否则会排到没有行情的将来。"""
+    from datetime import date
+
+    frame = heuristic_frame("沪深300里涨得最猛的20只，每周换")
+    compiled = FrameCompiler().compile(
+        frame, today=date(2026, 12, 2), data_last=date(2026, 11, 20)
+    )
+    assert compiled.spec.date_range.end == date(2026, 11, 20)
+    assert compiled.spec.date_range.start == date(2022, 11, 20)
+    assert any("封顶" in a for a in compiled.assumptions)
+
+    # 数据末日晚于今天时不前移窗口
+    normal = FrameCompiler().compile(
+        frame, today=date(2026, 12, 2), data_last=date(2026, 12, 31)
+    )
+    assert normal.spec.date_range.end == date(2026, 12, 2)
+
+
 def test_multi_style_combines_with_rank():
     frame = heuristic_frame("又便宜又稳的，每月换")
     compiled = FrameCompiler().compile(frame)

@@ -64,7 +64,15 @@ class Settings(BaseSettings):
     # --- API server ---
     host: str = "0.0.0.0"
     port: int = 8000
-    cors_origins: str = "*"  # 逗号分隔；H5 本地预览用
+    # CORS 不再默认 "*"（跨站凭证裸奔）。逗号分隔的精确来源白名单；
+    # H5 本地预览与页面不同源，由 cors_allow_localhost 放行本机任意端口。
+    # 生产部署请设 cors_allow_localhost=false 并只填自己的域名。
+    cors_origins: str = "http://localhost:8000,http://127.0.0.1:8000"
+    cors_allow_localhost: bool = True
+    # 可选 Bearer Token 鉴权：默认关闭以保持离线 demo/测试可用。
+    # 开启后除 health 探针外所有 /api/v1/* 都要求 Authorization: Bearer <token>。
+    auth_enabled: bool = False
+    auth_token: str = ""  # 仅通过 QP_AUTH_TOKEN 注入，绝不写入代码或文档
     sandbox_runner: str = "podman"  # podman | local | demo
     podman_bin: str = ""            # 可选：podman.exe 绝对路径（PATH 未刷新时）
 
@@ -76,7 +84,9 @@ class Settings(BaseSettings):
     # --- 数据持续完善（W0：先定义开关，具体消费在 W1-W11 接入）---
     # 快照 manifest 路径；留空时取 qlib_provider_uri/manifest.json。
     data_snapshot_path: str = ""
-    # 数据新鲜度阈值（交易日）。warn 只告警，block 会阻断回测。
+    # 数据新鲜度阈值（交易日）。基准是回测区间末日而非墙上时钟：固定历史
+    # 回测只要数据覆盖到区间末日就够，不该因"落后今天 N 天"被误挡。
+    # warn 只告警，block 会阻断回测。
     stale_days_warn: int = 1
     stale_days_block: int = 3
     # 执行前是否跑 qlib 数据门禁；仅调试时可关闭。

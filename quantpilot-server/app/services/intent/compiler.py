@@ -43,8 +43,17 @@ class CompiledStrategy:
     card: dict[str, str] = field(default_factory=dict)
 
 
-def _date_range(today: date | None = None) -> tuple[date, date]:
+def _date_range(today: date | None = None,
+                data_last: date | None = None) -> tuple[date, date]:
+    """回测区间：最近 BACKTEST_YEARS 年，末日封顶到数据末日。
+
+    ``data_last`` 是行情数据的最后交易日。窗口末日必须 ≤ 它，否则回测会落到
+    没有行情的将来日期上（既跑不出结果，又会被数据门禁判为陈旧）。不给时用
+    今天——调用方应尽量传入数据末日。
+    """
     today = today or date.today()
+    if data_last is not None and data_last < today:
+        today = data_last
     try:
         start = today.replace(year=today.year - BACKTEST_YEARS)
     except ValueError:  # 2/29
@@ -68,6 +77,7 @@ class FrameCompiler:
         *,
         intent: str = "",
         today: date | None = None,
+        data_last: date | None = None,
     ) -> CompiledStrategy:
         if not frame.styles:
             raise FrameCompileError("还不知道你想挑什么样的股票")
@@ -88,8 +98,10 @@ class FrameCompiler:
             assumptions.append(f"你没说多久换一次，我按{REBALANCE_CN[rebalance]}换")
 
         risk_level = frame.risk_level or DEFAULT_RISK
-        start, end = _date_range(today)
+        start, end = _date_range(today, data_last)
         assumptions.append(f"回测区间用最近 {BACKTEST_YEARS} 年（{start} ~ {end}）")
+        if data_last is not None:
+            assumptions.append(f"回测末日按行情数据末日 {data_last} 封顶，不排到没有行情的将来")
 
         for style in frame.styles:
             recipe = recipe_for(style)

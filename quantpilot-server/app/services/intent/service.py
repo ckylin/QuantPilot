@@ -50,7 +50,9 @@ class IntentService:
         compiled: CompiledStrategy | None = None
         if parsed.styles:
             try:
-                compiled = self.compiler.compile(parsed, intent=intent)
+                compiled = self.compiler.compile(
+                    parsed, intent=intent, data_last=self._data_last()
+                )
             except Exception:  # 语义层异常不阻断对话，交给用户重新描述
                 compiled = None
 
@@ -76,7 +78,13 @@ class IntentService:
         }
 
     def compile(self, frame: IntentFrame, intent: str = "") -> CompiledStrategy:
-        return self.compiler.compile(frame, intent=intent)
+        return self.compiler.compile(frame, intent=intent, data_last=self._data_last())
+
+    @staticmethod
+    def _data_last():
+        """行情末日（尽力而为）：让参数卡显示的回测区间与实际编译一致。"""
+        from app.data.snapshot import data_last_date
+        return data_last_date()
 
     # ---- 内部 -----------------------------------------------------------
 

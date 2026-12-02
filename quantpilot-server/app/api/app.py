@@ -9,11 +9,12 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Literal
 
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
+from app.api.auth import require_auth
 from app.api.deps import get_intent_service, get_task_service, get_track_service
 from app.core.config import settings
 from app.data.imports import ImportWorkflowError, get_import_service
@@ -120,14 +121,32 @@ def create_app() -> FastAPI:
         title="QuantPilot API",
         description="量航量化策略服务（模拟盘）。",
         version="0.1.0",
+        # 全局鉴权：默认关闭（离线 demo 可用），开启后 health 自动豁免。
+        dependencies=[Depends(require_auth)],
     )
+
+    # CORS 收紧：不再默认 "*"。显式白名单 + 可选的本机任意端口放行（H5 预览）。
     origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    wildcard = "*" in origins
+    if wildcard:
+        # "*" + allow_credentials=True 是浏览器禁止的组合（等于放弃来源校验）。
+        # 保留显式 "*" 的兼容性，但强制关掉凭证，让风险可见。
+        origins = []
+        allow_credentials = False
+        allow_origin_regex = None
+    else:
+        allow_credentials = True
+        allow_origin_regex = (
+            r"^http://(localhost|127\.0\.0\.1)(:\d+)?$"
+            if settings.cors_allow_localhost else None
+        )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=["*"] if wildcard else origins,
+        allow_origin_regex=allow_origin_regex,
+        allow_credentials=allow_credentials,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Device-Id"],
     )
 
     @app.exception_handler(ValidationError)

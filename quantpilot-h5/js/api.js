@@ -16,6 +16,9 @@
     var opts = options || {};
     var headers = { 'Content-Type': 'application/json' };
     if (CONFIG.deviceId) headers['X-Device-Id'] = CONFIG.deviceId;
+    // 服务端开启鉴权（QP_AUTH_ENABLED=true）时由 QP_CONFIG.apiToken 注入 Bearer。
+    // 留空则不发该头，保持默认离线 demo 行为不变。
+    if (CONFIG.apiToken) headers['Authorization'] = 'Bearer ' + CONFIG.apiToken;
     return fetch(API_BASE + path, {
       method: opts.method || 'GET',
       headers: headers,

@@ -128,6 +128,24 @@ def load_manifest(provider_uri: str | Path,
     return data
 
 
+def data_last_date(provider_uri: str | Path | None = None,
+                   override: str | Path | None = None) -> date | None:
+    """Best-effort last trade date from the active qlib manifest.
+
+    编译回测区间时用它封顶：窗口末日不能超过数据末日，否则回测会落到没有
+    行情的将来日期上。manifest 缺失/损坏时返回 None（调用方回落到今天），
+    不阻断——真正的数据门禁在沙箱执行前独立把关。
+    """
+    try:
+        if provider_uri is None:
+            from app.core.config import settings
+            provider_uri = settings.qlib_provider_uri
+        manifest = load_manifest(provider_uri, override)
+        return date.fromisoformat(str(manifest["last_trade_date"]))
+    except Exception:  # noqa: BLE001 - 尽力而为，绝不让元数据问题阻断编译
+        return None
+
+
 def _business_days_between(start: date, end: date) -> int:
     if end <= start:
         return 0

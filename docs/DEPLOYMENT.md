@@ -96,7 +96,10 @@ podman machine list      # 确认 LAST UP 非空
 | `QP_REPAIR_MAX_ROUNDS` | `2` | Stage C 执行失败后的修复轮数 |
 | **服务端** | | |
 | `QP_HOST` / `QP_PORT` | `0.0.0.0` / `8000` | — |
-| `QP_CORS_ORIGINS` | `*` | Comma 分隔；H5 本地预览 |
+| `QP_CORS_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | 精确来源白名单（逗号分隔）；不再默认 `*`，生产填自己的域名 |
+| `QP_CORS_ALLOW_LOCALHOST` | `true` | 额外放行本机任意端口（H5 本地预览）；生产设 `false` |
+| `QP_AUTH_ENABLED` | `false` | `true` = 除 health 外全站强制 Bearer Token |
+| `QP_AUTH_TOKEN` | 空 | Bearer token；开启鉴权时必填，否则所有非探针请求返回 401；仅环境变量注入 |
 | **沙箱** | | |
 | `QP_SANDBOX_RUNNER` | `podman` | `podman` \| `local` \| `demo` |
 | `QP_SANDBOX_IMAGE` | `localhost/quantpilot/sandbox:0.1` | **必须带 `localhost/` 前缀** |
@@ -115,9 +118,13 @@ podman machine list      # 确认 LAST UP 非空
 
 | 场景 | 配置 |
 |---|---|
-| **离线演示**（看 UI、调前端） | `QP_LLM_API_KEY=` 留空 + `QP_SANDBOX_RUNNER=demo` |
-| **真实回测**（生产链路） | 填 key + `QP_SANDBOX_RUNNER=podman` + 镜像与数据就绪 |
+| **离线演示**（看 UI、调前端） | `QP_LLM_API_KEY=` 留空 + `QP_SANDBOX_RUNNER=demo` + `QP_AUTH_ENABLED=false`（默认） |
+| **真实回测**（生产链路） | 填 key + `QP_SANDBOX_RUNNER=podman` + 镜像与数据就绪 + `QP_AUTH_ENABLED=true` + 设 `QP_AUTH_TOKEN` + CORS 填自己域名并设 `QP_CORS_ALLOW_LOCALHOST=false` |
 | **只调后端逻辑** | 填 key + `QP_SANDBOX_RUNNER=local`（**无隔离，禁止跑不可信代码**） |
+
+> 生产务必开启 Bearer 鉴权并收紧 CORS：`/api/v1/health` 匿名可达供探活，其余接口都要
+> `Authorization: Bearer <QP_AUTH_TOKEN>`。开了鉴权却没配 token 会 fail-closed（全返 401），
+> 不会把空凭证当成合法 token。H5 通过 `window.QP_CONFIG.apiToken` 注入同一 token。
 
 ### 2.3 切换 LLM 供应商
 

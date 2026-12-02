@@ -15,7 +15,7 @@
 | 项 | 约定 |
 |---|---|
 | 协议 | HTTP/1.1，JSON，UTF-8 |
-| 认证 | Phase 1 匿名 + 设备 ID；后续 Bearer Token |
+| 认证 | 默认匿名 + 设备 ID（离线 demo）；`QP_AUTH_ENABLED=true` 时全站 Bearer Token（health 探针豁免），H5 用 `QP_CONFIG.apiToken` 注入 |
 | 错误结构 | `{"code": "...", "message": "...", "detail": {...}}` |
 | 分页 | `?page=1&page_size=20` |
 | 限流 | 匿名每设备每日 10 次回测（**契约已定，代码未实现**） |
