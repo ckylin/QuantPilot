@@ -11,11 +11,13 @@ from typing import Any, Literal
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, model_validator
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from app.api.deps import get_intent_service, get_task_service, get_track_service
 from app.core.config import settings
 from app.data.imports import ImportWorkflowError, get_import_service
+from app.db.backend import DatabaseUnavailable
 from app.tracking import TrackError
 
 API_PREFIX = "/api/v1"
@@ -122,10 +124,39 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.exception_handler(ValidationError)
+    async def _domain_validation_error(request, exc: ValidationError) -> JSONResponse:
+        """业务层手工 model_validate 抛出的校验错误必须回 422，不能变成 500。"""
+        return JSONResponse(
+            status_code=422,
+            content={"detail": [
+                {"loc": list(e.get("loc", ())), "msg": e.get("msg", ""), "type": e.get("type", "")}
+                for e in exc.errors()
+            ]},
+        )
+
+    @app.exception_handler(DatabaseUnavailable)
+    async def _database_unavailable(request, exc: DatabaseUnavailable) -> JSONResponse:
+        """严格模式下数据库不可达：503（可重试），不是 500（代码 bug）。"""
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
     # ---- 健康检查 ----
     @app.get(f"{API_PREFIX}/health")
     def health() -> dict[str, Any]:
-        return {"status": "ok", "version": "0.1.0"}
+        payload: dict[str, Any] = {"status": "ok", "version": "0.1.0"}
+        from app.db.backend import get_database
+
+        backend = get_database()
+        if backend is None:
+            payload["database"] = {"backend": "memory", "persistent": False}
+        else:
+            info = backend.describe()
+            payload["database"] = {
+                "backend": info["dialect"],
+                "persistent": info["persistent"],
+                "available": backend.is_available(),
+            }
+        return payload
 
     # ---- 零代码入口：理解意图 ----
     @app.post(f"{API_PREFIX}/intents/parse")
@@ -160,6 +191,12 @@ def create_app() -> FastAPI:
         try:
             return svc.get_task(task_id)
         except KeyError:
+            from app.db.factories import get_result_archive
+
+            archive = get_result_archive()
+            archived = archive.get_task(task_id) if archive else None
+            if archived:
+                return archived
             raise HTTPException(404, "任务不存在")
 
     @app.get(f"{API_PREFIX}/tasks/{{task_id}}/result")
@@ -167,14 +204,31 @@ def create_app() -> FastAPI:
         svc = get_task_service()
         try:
             task = svc.get_task(task_id)
-            if task["status"] != "succeeded":
-                raise HTTPException(409, f"任务尚未成功（状态={task['status']}）")
-            result = svc.get_result(task_id)
-            if result is None:
-                raise HTTPException(404, "结果不存在")
-            return result
         except KeyError:
-            raise HTTPException(404, "任务不存在")
+            from app.db.factories import get_result_archive
+
+            archive = get_result_archive()
+            result = archive.get_result(task_id) if archive else None
+            if result is None:
+                raise HTTPException(404, "任务不存在")
+            return result
+        if task["status"] != "succeeded":
+            raise HTTPException(409, f"任务尚未成功（状态={task['status']}）")
+        result = svc.get_result(task_id)
+        if result is None:
+            raise HTTPException(404, "结果不存在")
+        return result
+
+    @app.get(f"{API_PREFIX}/results/by-snapshot/{{snapshot_id}}")
+    def results_by_snapshot(
+        snapshot_id: str,
+        limit: int = Query(50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        from app.db.factories import get_result_archive
+
+        archive = get_result_archive()
+        items = archive.list_by_snapshot(snapshot_id, limit=limit) if archive else []
+        return {"items": items, "total": len(items)}
 
     @app.get(f"{API_PREFIX}/strategies")
     def list_strategies(
@@ -351,6 +405,63 @@ def create_app() -> FastAPI:
             "description": m.description, "tags": m.tags,
         } for m in items]
         return {"items": data, "total": len(data)}
+
+    # ---- 数据快照状态 ----
+    @app.get(f"{API_PREFIX}/data/status")
+    def data_status() -> dict[str, Any]:
+        provider_uri = settings.qlib_provider_uri
+        try:
+            from app.data.snapshot import assert_fresh, load_manifest
+
+            manifest = load_manifest(
+                provider_uri, settings.data_snapshot_path or None
+            )
+            freshness = assert_fresh(
+                manifest,
+                warn_days=settings.stale_days_warn,
+                block_days=settings.stale_days_block,
+            )
+            return {
+                "available": True,
+                "provider_uri": provider_uri,
+                "manifest": manifest,
+                **freshness,
+            }
+        except (FileNotFoundError, ValueError) as exc:
+            return {
+                "available": False,
+                "provider_uri": provider_uri,
+                "error": str(exc),
+            }
+
+    @app.post(f"{API_PREFIX}/data/update", status_code=202)
+    def trigger_data_update(background_tasks: BackgroundTasks) -> dict[str, Any]:
+        def _run() -> None:
+            import json
+            from pathlib import Path
+
+            try:
+                from app.data.jobs.daily_update import run_daily_update
+
+                run_daily_update(settings.qlib_provider_uri)
+            except Exception as exc:
+                status = Path(settings.qlib_provider_uri).parent / "update_status.json"
+                status.write_text(
+                    json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+
+        background_tasks.add_task(_run)
+        return {"accepted": True, "message": "数据更新已在后台启动"}
+
+    @app.get(f"{API_PREFIX}/data/update/last")
+    def last_data_update() -> dict[str, Any]:
+        from app.data.jobs.daily_update import get_last_update
+
+        status = get_last_update(settings.qlib_provider_uri)
+        if status is None:
+            return {"available": False}
+        return {"available": True, **status}
 
     # ---- 数据导入与审核 ----
     @app.post(f"{API_PREFIX}/data/imports", status_code=201)

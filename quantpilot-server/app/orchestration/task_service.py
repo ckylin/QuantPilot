@@ -49,12 +49,14 @@ class TaskService:
         task_repo: TaskRepository | None = None,
         strategy_repo: StrategyRepository | None = None,
         executor: SandboxExecutor | None = None,
+        result_archive: Any | None = None,
     ):
         self.provider = provider or get_provider()
         self.prompts = PromptLoader()
         self.task_repo = task_repo or InMemoryTaskRepository()
         self.strategy_repo = strategy_repo or InMemoryStrategyRepository()
         self.executor = executor or SandboxExecutor()
+        self.result_archive = result_archive
 
     # ---- 提交 -------------------------------------------------------------
 
@@ -149,7 +151,9 @@ class TaskService:
             self._set_stage(task_id, "running", "spec")
 
             # Stage B: Spec -> 代码（确定性渲染为主）
-            code = CodeGenerator(self.provider, self.prompts).render_deterministic(spec)
+            code = CodeGenerator(self.provider, self.prompts).render_deterministic(
+                spec, provider_uri=getattr(self.executor, "code_provider_uri", None)
+            )
             extra = self._allowed_imports()
             passed, errors = check_code(code, self.prompts.code_template(spec.signal.type),
                                         extra_imports=extra)
@@ -165,6 +169,9 @@ class TaskService:
 
             # 结果标准化 + 落库
             result = dict(execution.result or {})
+            # 绑定数据快照与回测口径版本，保证结果可复现（W1）
+            result["data_snapshot_id"] = self._snapshot_id()
+            result["backtest_integrity_version"] = settings.backtest_integrity_version
             result.setdefault("strategy_type", spec.signal.type)
             # 结果必须携带完整 Spec（result-schema.md 契约）：前端用它显示
             # 策略名/类型/参数；执行器可能不返回 spec（如 demo runner），这里补全。
@@ -188,12 +195,22 @@ class TaskService:
 
             # RUNNING -> SUCCEEDED
             task = self.task_repo.get(task_id)
+            final_status = transition(task["status"], "succeeded")  # type: ignore[arg-type]
             self.task_repo.update(task_id, {
-                "status": transition(task["status"], "succeeded"),  # type: ignore[arg-type]
+                "status": final_status,
                 "result": result,
                 "progress": 100,
                 "finished_at": _now(),
             })
+            if self.result_archive is not None:
+                try:
+                    self.result_archive.save(
+                        self.task_repo.get(task_id),
+                        spec.model_dump(mode="json"),
+                        result,
+                    )
+                except Exception as exc:  # 归档失败不影响主流程成功
+                    result["archive_error"] = str(exc)
         except Exception as exc:
             self._fail(task_id, str(exc))
 
@@ -214,6 +231,21 @@ class TaskService:
         }
         return compiled.spec, plan
 
+    def _snapshot_id(self) -> str:
+        """Best-effort snapshot id from the executor's data directory."""
+        data_dir = getattr(self.executor, "data_dir", None)
+        if not data_dir:
+            return "unknown"
+        try:
+            from app.data.snapshot import load_manifest
+
+            manifest = load_manifest(
+                data_dir, settings.data_snapshot_path or None
+            )
+            return str(manifest.get("snapshot_id", "unknown"))
+        except Exception:
+            return "unknown"
+
     # ---- 资产引用 ---------------------------------------------------------
 
     def _apply_asset_refs(self, spec: Any, task: dict[str, Any]) -> None:
@@ -224,7 +256,18 @@ class TaskService:
             spec.signal.model.model_id = model_id
             spec.signal.model.type = model_id if self._is_known_model(model_id) else spec.signal.model.type
         if dataset_ref and spec.signal.type == "model" and spec.signal.model:
-            spec.signal.model.dataset_ref = dataset_ref
+            if not settings.dataset_resolver_enabled:
+                spec.signal.model.dataset_ref = dataset_ref
+                return
+
+            # W3: 让 DataFoundry 的数据集真正参与回测，而不是只记录一个字符串。
+            from app.data.service import get_data_service
+            from app.schemas.strategy_spec import ModelConfig
+
+            patch = get_data_service().dataset_spec_patch(dataset_ref)
+            merged = spec.signal.model.model_dump()
+            merged.update(patch)
+            spec.signal.model = ModelConfig.model_validate(merged)
 
     @staticmethod
     def _is_known_model(model_id: str) -> bool:

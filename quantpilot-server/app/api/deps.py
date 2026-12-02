@@ -1,8 +1,8 @@
 """Shared singletons for the API layer.
 
 TaskService holds the in-memory repositories; a single instance keeps task and
-strategy state consistent across requests. Swap the repository implementations
-here when moving to Postgres/Redis.
+strategy state consistent across requests. 持久化仓储由 ``app.db.factories``
+按 ``QP_DATABASE_URL`` 装配（默认 SQLite，可切 PostgreSQL）。
 """
 
 from __future__ import annotations
@@ -44,7 +44,12 @@ def get_task_service() -> TaskService:
             image=settings.sandbox_image,
             data_dir=settings.qlib_provider_uri,
         )
-        _service = TaskService(executor=executor)
+        from app.db.factories import get_result_archive
+
+        _service = TaskService(
+            executor=executor,
+            result_archive=get_result_archive(),
+        )
     return _service
 
 
@@ -55,7 +60,7 @@ def set_task_service(service: TaskService | None) -> None:
 
 
 def get_track_service() -> TrackService:
-    """策略观察期服务。有库落 PG，没库走内存。"""
+    """策略观察期服务。数据库可用时落库，否则走内存。"""
     global _track_service
     if _track_service is None:
         _track_service = TrackService(get_track_repository())

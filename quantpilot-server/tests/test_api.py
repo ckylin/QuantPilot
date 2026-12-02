@@ -68,6 +68,8 @@ def test_submit_and_result_flow(client):
     assert result_resp.status_code == 200
     result = result_resp.json()
     assert result["task_id"] == task_id
+    assert "data_snapshot_id" in result
+    assert "backtest_integrity_version" in result
     assert result["strategy_type"] == "expression"
 
 
@@ -93,10 +95,9 @@ def test_strategy_list_and_favorite(client):
 def test_catalog_endpoints(client):
     factors = client.get("/api/v1/factors").json()
     assert factors["total"] >= 1
-    assert factors["items"][0]["performance"]["ir"] is not None
-    # IR 降序
-    irs = [f["performance"]["ir"] or 0 for f in factors["items"]]
-    assert irs == sorted(irs, reverse=True)
+    # P2-6: seed 因子绩效留空，真实评测前不再展示示意 IR。
+    assert all("performance" in f for f in factors["items"])
+    assert all(f["performance"]["ir"] is None for f in factors["items"])
 
     models = client.get("/api/v1/models").json()
     assert any(m["model_id"] == "lgbm" for m in models["items"])
@@ -115,3 +116,45 @@ def test_factors_tag_filter(client):
 def test_submit_validation(client):
     r = client.post("/api/v1/strategies", json={"intent": ""})
     assert r.status_code == 422  # Pydantic min_length
+
+
+def test_data_update_endpoints(client, tmp_path, monkeypatch):
+    from app.core.config import settings
+    from app.data.jobs import daily_update
+
+    active = tmp_path / "active"
+    active.mkdir()
+    monkeypatch.setattr(settings, "qlib_provider_uri", str(active))
+
+    def fake_run(*_args, **_kwargs):
+        status = {"success": True, "snapshot_id": "test-123"}
+        (tmp_path / "update_status.json").write_text(
+            json.dumps(status), encoding="utf-8"
+        )
+        return status
+
+    monkeypatch.setattr(daily_update, "run_daily_update", fake_run)
+
+    r = client.post("/api/v1/data/update")
+    assert r.status_code == 202
+    assert r.json()["accepted"] is True
+
+    last = client.get("/api/v1/data/update/last").json()
+    assert last["available"] is True
+    assert last["snapshot_id"] == "test-123"
+
+
+def test_data_status_endpoint(client, tmp_data_dir, monkeypatch):
+    from app.core.config import settings
+    from app.data.snapshot import write_manifest
+
+    write_manifest(tmp_data_dir, source="test")
+    monkeypatch.setattr(settings, "qlib_provider_uri", str(tmp_data_dir))
+    monkeypatch.setattr(settings, "data_snapshot_path", "")
+
+    r = client.get("/api/v1/data/status")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["available"] is True
+    assert body["snapshot_id"].startswith("2024-01-03-")
+    assert body["freshness"] in {"fresh", "warn", "stale"}
