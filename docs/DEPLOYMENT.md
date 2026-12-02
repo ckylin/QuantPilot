@@ -15,10 +15,17 @@
 
 ```bash
 cd quantpilot-server
-python -m pip install -r requirements.txt
+python -m venv .venv                                          # 一次性，隔离依赖
+.venv/Scripts/python -m pip install -r requirements.txt        # Windows
+# .venv/bin/python -m pip install -r requirements.txt          # Linux/macOS
 cp .env.example .env            # 不填 key 也能跑（离线演示模式）
-uvicorn app.api.app:app --host 0.0.0.0 --port 8000
+.venv/Scripts/python -m uvicorn app.api.app:app --host 0.0.0.0 --port 8000
 ```
+
+> **一定要用 venv 里的解释器。** 裸 `python` 常指向系统装的 3.14 之类，
+> 报 `No module named 'pydantic_settings'` 或 `'pandas'` 就是这个原因——
+> 不是依赖装漏了，是装到了另一个解释器下。`requirements.txt` 已包含
+> pandas/numpy（`tests/test_dependencies.py` 会守住"代码用了但没声明"）。
 
 验证：
 
@@ -245,6 +252,25 @@ Linux 直接用 `bash sandbox/run_sandbox.sh <solution.py> <task_id> <timeout>`�
 | `QP_PIDS_LIMIT` | `128` |
 | `QP_TIMEOUT_SEC` | `120`（脚本参数） |
 
+### 4.7 模型基准评测（把先验换成实测）
+
+模型注册表里带 `source=prior` 的 IC/ICIR 是**经验先验**，只用于排序；
+`/models` 会明确标成"先验"。要让它们变成实测值，跑一次基准评测：
+
+```bash
+# 1) 只看会执行什么代码，不训练、不连库
+.venv/Scripts/python scripts/benchmark_models.py --all --dry-run
+
+# 2) 真跑：沙箱内训练 Alpha158 -> 逐日 rank IC -> 落 qp_model_benchmarks
+.venv/Scripts/python scripts/benchmark_models.py --all
+```
+
+- 前提：`podman machine` 已启动、镜像已构建（§4.1）、行情覆盖 2019–2024；
+- 跑完 `/models` 的数字会变成 `IC=0.034（实测 · N=243）` 这种带口径的形式；
+- **落库失败会以非零码退出**（退出码 3），因为不落库的评测重启后等于没跑；
+  确实只想跑一次不留痕，加 `--no-persist`；
+- 评测跑不起来（沙箱不可用、数据不达标）**不写任何数字**，只在报告里说明原因。
+
 ---
 
 ## 5. 存储：默认 SQLite，可切 PostgreSQL
@@ -333,6 +359,7 @@ python -m app.db.cli init-db --seed
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| `No module named 'pydantic_settings'` / `'pandas'` | `python` 指向系统解释器（如 3.14），依赖装在项目 venv 里 | 用 `.venv/Scripts/python`（Linux：`.venv/bin/python`）执行；`benchmark_models.py` 会直接打印正确路径 |
 | **podman 退出码 125** | machine 没运行（Windows 重启后不自启） | `podman info` 确认 → `podman machine start` |
 | `failed to start command wsl.exe: Access is denied` | `wsl.exe` 被安全策略/杀软拦截 | 从拦截名单移除，或在**自己的终端**手动跑 `podman machine start` |
 | `machine init` 卡在 `oci-put-blob` 0 字节 | 网络抖动导致下载未完成 | 停掉任务，清 `~/.local/share/containers/podman/machine/wsl/cache/` 下 0 字节文件与 `*.lock`，重试 |
@@ -389,10 +416,11 @@ python -m app.db.cli init-db --seed
 ### 7.3 回归
 
 ```bash
-# 服务端（在 quantpilot-server/ 下）
-python -m pytest -q                              # 全量（当前 160 个）
-python -m pytest tests/test_tracking.py -q       # 观察期记账
-python -m pytest tests/test_ast_guard.py -q      # 沙箱静态防护
+# 服务端（在 quantpilot-server/ 下，用 .venv 的解释器）
+.venv/Scripts/python -m pytest -q                    # 全量（当前 271 个）
+.venv/Scripts/python -m pytest tests/test_tracking.py -q    # 观察期记账
+.venv/Scripts/python -m pytest tests/test_ast_guard.py -q   # 沙箱静态防护
+.venv/Scripts/python -m pytest tests/test_dependencies.py -q  # 依赖清单完整性
 
 # 前端（在 quantpilot-h5/ 下，零依赖）
 node --test tests/storage.test.js                # 本地历史持久化（10 个）

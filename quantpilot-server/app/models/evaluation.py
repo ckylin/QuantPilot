@@ -70,6 +70,9 @@ class Benchmark:
         self.store = store
         self.data_snapshot_id = data_snapshot_id
         self.runner_name = runner_name or type(runner).__name__
+        # 入库失败不丢掉本次测量，但必须可查：进程退出后这些数字就没了，
+        # 静默 warning 会让"已实测"变成错觉（重启后又回到先验）。
+        self.persist_errors: list[str] = []
 
     def evaluate(self, model_id: str,
                  params: dict[str, Any] | None = None) -> tuple[bool, ModelPerformance, list[str]]:
@@ -115,9 +118,15 @@ class Benchmark:
         return passed, perf, reasons
 
     def _persist(self, model_id: str, params: dict[str, Any],
-                 perf: ModelPerformance, passed: bool, reasons: list[str]) -> None:
+                 perf: ModelPerformance, passed: bool, reasons: list[str]) -> bool:
+        """落库一次评测。返回是否真的写进去了。
+
+        失败不抛异常（测量结果本身是有效的），但会记进 ``persist_errors``，
+        由调用方决定是报错退出还是继续——绝不让"没存下来"静默通过。
+        """
         if self.store is None:
-            return
+            self.persist_errors.append(f"{model_id}: 未配置存储（仅进程内）")
+            return False
         record = BenchmarkRecord(
             model_id=model_id,
             performance=perf,
@@ -130,8 +139,11 @@ class Benchmark:
         )
         try:
             self.store.save(record)
+            return True
         except Exception as exc:  # noqa: BLE001 - 记录失败不该丢掉本次测量结果
             logger.warning("基准评测结果入库失败（结果仍会应用）: %s", exc)
+            self.persist_errors.append(f"{model_id}: {exc}")
+            return False
 
     def rank(self) -> list[tuple[str, float]]:
         """模型榜：按 ICIR 排序，供 H5/文档展示。"""

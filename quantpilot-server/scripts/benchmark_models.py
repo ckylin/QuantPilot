@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """模型基准评测 CLI：把注册表里的手填先验换成实测绩效。
 
-    # 先看会执行什么代码（不训练）
+    # 先看会执行什么代码（不训练、不碰数据库）
     python scripts/benchmark_models.py --all --dry-run
 
     # 真跑（需要 podman machine 已启动 + 行情不滞后）
@@ -11,6 +11,10 @@
 
 结果写入 ``qp_model_benchmarks``（append-only），并立即覆盖注册表里的先验。
 评测跑不起来时**不写任何数字**，只在报告里标明原因——这是这个脚本唯一的底线。
+
+Windows 注意：``python`` 常指向系统解释器（如 3.14）而非项目 venv，
+会报 ``No module named 'pydantic_settings'``。用项目的 venv 跑：
+``.venv\\Scripts\\python.exe scripts\\benchmark_models.py ...``
 """
 
 from __future__ import annotations
@@ -22,17 +26,28 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.core.config import settings
-from app.models import (
-    Benchmark,
-    BenchmarkUnavailable,
-    ModelRegistry,
-    PromotionRule,
-    SandboxModelRunner,
-    get_benchmark_store,
-    get_registry,
-    hydrate_registry,
-)
+try:
+    from app.core.config import settings
+    from app.models import (
+        Benchmark,
+        BenchmarkUnavailable,
+        ModelRegistry,
+        PromotionRule,
+        SandboxModelRunner,
+        get_benchmark_store,
+        get_registry,
+        hydrate_registry,
+    )
+except ModuleNotFoundError as exc:  # 解释器不对最常见：系统 python 而非项目 venv
+    _venv = Path(__file__).resolve().parents[1] / ".venv" / "Scripts" / "python.exe"
+    print(f"[FATAL] 缺少依赖 {exc.name}，当前解释器：{sys.executable}", file=sys.stderr)
+    if _venv.exists():
+        print(f"        项目 venv 在：{_venv}", file=sys.stderr)
+        print(f'        改用：「{_venv}」 scripts/benchmark_models.py --all --dry-run', file=sys.stderr)
+    else:
+        print("        先建环境：python -m venv .venv && "
+              ".venv\\Scripts\\python.exe -m pip install -r requirements.txt", file=sys.stderr)
+    sys.exit(2)
 
 
 def _targets(registry: ModelRegistry, args: argparse.Namespace) -> list[str]:
@@ -52,6 +67,8 @@ def main() -> int:
     ap.add_argument("--params", default="{}", help="超参覆盖 JSON，仅白名单 key 生效")
     ap.add_argument("--dataset", default=settings.model_benchmark_dataset)
     ap.add_argument("--dry-run", action="store_true", help="只渲染要执行的脚本，不训练")
+    ap.add_argument("--no-persist", action="store_true",
+                    help="即使有库也不落库（结果仅本次进程有效，重启退回先验）")
     ap.add_argument("--json", action="store_true", help="机器可读输出")
     args = ap.parse_args()
 
@@ -62,14 +79,6 @@ def main() -> int:
         return 2
 
     registry = get_registry()
-    # 先把历史实测值回填，报告里的"评测前"才是真实起点（而不是永远显示先验）。
-    try:
-        store = get_benchmark_store()
-        hydrate_registry(registry, store)
-    except Exception as exc:  # noqa: BLE001 - 没库也能评，只是不落库
-        store = None
-        print(f"[warn] 评测结果无法落库（{exc}），本次结果仅作用于当前进程", file=sys.stderr)
-
     targets = _targets(registry, args)
     if not targets:
         print("没有可评测的模型：用 --model 指定，或加 --all", file=sys.stderr)
@@ -78,6 +87,7 @@ def main() -> int:
     runner = SandboxModelRunner()
 
     if args.dry_run:
+        # 干跑不碰数据库：连不上库也不该挡住"看代码"这个动作。
         for model_id in targets:
             try:
                 spec = runner.model_service.registry.require(model_id)
@@ -87,6 +97,21 @@ def main() -> int:
             print(f"===== {model_id} [{spec.name}] 评测脚本 =====")
             print(runner.render(model_id, overrides))
         return 0
+
+    store = None
+    if args.no_persist:
+        print("[warn] --no-persist：结果只在本次进程内生效，重启后仍显示先验",
+              file=sys.stderr)
+    else:
+        try:
+            store = get_benchmark_store()
+            # 先把历史实测值回填，报告里的"评测前"才是真实起点（而不是永远显示先验）。
+            hydrate_registry(registry, store)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[FATAL] 连不上评测结果库：{exc}", file=sys.stderr)
+            print("        不落库的评测等于白跑——重启后 /models 又回到先验。", file=sys.stderr)
+            print("        确实只想跑一次不留痕，加 --no-persist。", file=sys.stderr)
+            return 2
 
     rule = PromotionRule(
         min_ic=settings.model_benchmark_min_ic,
@@ -150,6 +175,14 @@ def main() -> int:
         print(f"合计 {len(report)} 个：过关 {ok}，未过关 "
               f"{sum(1 for r in report if 'passed' in r and not r['passed'])}，"
               f"评测不可用 {sum(1 for r in report if 'error' in r)}")
+
+    failed += len(bench.persist_errors)
+    if bench.persist_errors and not args.no_persist:
+        print("-" * 78)
+        print(f"[FATAL] {len(bench.persist_errors)} 条结果没能入库，重启后会退回先验：",
+              file=sys.stderr)
+        for err in bench.persist_errors:
+            print(f"        {err}", file=sys.stderr)
 
     return 1 if failed else 0
 

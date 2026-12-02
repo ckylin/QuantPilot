@@ -2,7 +2,7 @@
 
 **一句话愿景：让不懂量化的人，也能用一句话把想法变成可验证的策略。**
 
-> 状态：Phase 1.6 策略观察期（后端骨架完成，160 个测试通过）　更新：2026-11-24
+> 状态：Phase 1.6 策略观察期（后端骨架完成，271 个测试通过）　更新：2026-12-02
 > 模拟盘项目，仅做回测与研究，**不涉及实盘、不构成投资建议**。
 
 ## 项目结构
@@ -22,7 +22,7 @@ QuantPilot/
 │   ├── prompts/             # Prompt 模板 + few-shot + 代码模板
 │   ├── sandbox/             # Containerfile + podman 脚本 + 数据
 │   ├── scripts/             # pg.sh 等本地运维脚本
-│   └── tests/               # 239 个测试
+│   └── tests/               # 271 个测试
 ├── quantpilot-h5/           # H5 唯一客户端（原生 JS，离线可用，Phase 3 转 PWA）
 │   └── js/intent.js         # 前端同构语义层：模板/向导/一句话 → IntentFrame
 └── docs/                    # 设计 / 使用 / 部署 / 契约 / 数据库对接
@@ -47,8 +47,12 @@ QuantPilot/
 ### 本地验证（无需 podman/网络）
 ```bash
 cd quantpilot-server
-python -m pytest tests/ -q        # 160 个测试
+python -m venv .venv && .venv/Scripts/python -m pip install -r requirements.txt   # 首次
+.venv/Scripts/python -m pytest tests/ -q        # 271 个测试
 ```
+
+> 必须用 `.venv` 里的解释器：裸 `python` 可能指向系统 3.14，
+> 会报 `No module named 'pydantic_settings'`（依赖装到了别的解释器下）。
 
 ### H5 demo
 直接在浏览器打开 `quantpilot-h5/index.html`，或用预览面板查看。

@@ -121,6 +121,8 @@ def main() -> int:
                 )
                 return 1
             print(f"[with_server] 后端断言通过：{expected}", flush=True)
+
+        if not command:
             return 0
 
         print(f"[with_server] 执行：{' '.join(command)}", flush=True)
