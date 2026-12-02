@@ -6,9 +6,15 @@ PIT compliance. Errors block; warnings surface but don't block.
 
 from __future__ import annotations
 
+import math
+import struct
+from datetime import date
+from pathlib import Path
+
 import pandas as pd
 
 from app.data.schemas import DataSource, QualityCheck, QualityReport
+from app.data.snapshot import assert_fresh, build_manifest, load_manifest
 
 _SYMBOL_RE = __import__("re").compile(r"^(SH|SZ)\d{6}$")
 
@@ -87,3 +93,203 @@ def run_quality_checks(df: pd.DataFrame, expected_source: DataSource | None = No
 
     asset_id = expected_source.asset_id if expected_source else "unknown"
     return QualityReport(asset_id=asset_id, checks=checks)
+
+
+def _text_lines(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    return [
+        line.strip()
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+
+
+def _qlib_fields(provider: Path) -> set[str]:
+    features = provider / "features"
+    if not features.is_dir():
+        return set()
+    return {
+        p.name[:-len(".day.bin")] if p.name.endswith(".day.bin") else p.name
+        for p in features.glob("*/*.bin")
+    }
+
+
+def _sample_non_finite(provider: Path, limit: int = 5) -> int:
+    """Sample a few binary files for NaN/Inf without loading the whole dataset."""
+    features = provider / "features"
+    if not features.is_dir():
+        return 0
+    bad = 0
+    paths = sorted(features.glob("*/*.bin"))[:limit]
+    for path in paths:
+        raw = path.read_bytes()[:64]
+        if len(raw) < 4:
+            continue
+        count = len(raw) // 4
+        values = struct.unpack(f"<{count}f", raw[:count * 4])
+        bad += sum(1 for value in values if not math.isfinite(value))
+    return bad
+
+
+def check_qlib(provider_uri: str | Path, manifest: dict | None = None,
+               today: date | None = None,
+               warn_days: int = 1, block_days: int = 3) -> QualityReport:
+    """Health checks for the qlib directory actually consumed by backtests."""
+    provider = Path(provider_uri)
+    checks: list[QualityCheck] = []
+
+    calendar = _text_lines(provider / "calendars" / "day.txt")
+    checks.append(QualityCheck(
+        name="calendar_present",
+        passed=bool(calendar),
+        detail=f"{len(calendar)} 个交易日",
+    ))
+
+    if calendar:
+        parsed: list[date] = []
+        for item in calendar:
+            try:
+                parsed.append(date.fromisoformat(item[:10]))
+            except ValueError:
+                continue
+        gaps = [(b - a).days for a, b in zip(parsed, parsed[1:])]
+        max_gap = max(gaps, default=0)
+        checks.append(QualityCheck(
+            name="calendar_continuity",
+            passed=max_gap <= 10,
+            detail=f"最大间隔 {max_gap} 天",
+            severity="warning",
+        ))
+
+    instruments = _text_lines(provider / "instruments" / "all.txt")
+    features = provider / "features"
+    feature_symbols = (
+        len([p for p in features.iterdir() if p.is_dir()])
+        if features.is_dir() else 0
+    )
+    checks.append(QualityCheck(
+        name="instrument_feature_match",
+        passed=bool(instruments) and len(instruments) == feature_symbols,
+        detail=f"instruments={len(instruments)}, feature_symbols={feature_symbols}",
+    ))
+
+    fields = _qlib_fields(provider)
+    required = {"open", "high", "low", "close", "volume"}
+    missing = sorted(required - fields)
+    checks.append(QualityCheck(
+        name="required_fields",
+        passed=not missing,
+        detail=f"缺失字段: {missing}" if missing else f"字段数 {len(fields)}",
+    ))
+
+    if manifest is None:
+        try:
+            manifest = load_manifest(provider)
+        except (OSError, ValueError):
+            manifest = None
+
+    if manifest is None:
+        checks.append(QualityCheck(
+            name="manifest_present",
+            passed=False,
+            detail="未找到 manifest.json，数据版本不可追溯",
+        ))
+    else:
+        fresh = assert_fresh(
+            manifest, today=today, warn_days=warn_days, block_days=block_days
+        )
+        checks.append(QualityCheck(
+            name="freshness",
+            passed=fresh["freshness"] != "stale",
+            detail=f"滞后 {fresh['lag_trading_days']} 个交易日 ({fresh['freshness']})",
+            severity="error" if fresh["freshness"] == "stale" else "warning",
+        ))
+        try:
+            current = build_manifest(provider)
+            same = current.get("checksum") == manifest.get("checksum")
+        except (OSError, ValueError) as exc:
+            same, exc_msg = False, str(exc)
+        else:
+            exc_msg = ""
+        checks.append(QualityCheck(
+            name="manifest_checksum",
+            passed=same,
+            detail=exc_msg or ("文件树指纹一致" if same else "数据已变更，manifest 过期"),
+        ))
+
+    bad_values = _sample_non_finite(provider)
+    checks.append(QualityCheck(
+        name="binary_sample_finite",
+        passed=bad_values == 0,
+        detail=f"抽样发现 {bad_values} 个非有限值",
+        severity="warning",
+    ))
+
+    return QualityReport(asset_id=f"qlib:{provider.name}", checks=checks)
+
+
+def check_financials(df: pd.DataFrame, calendar: list[str] | None = None) -> QualityReport:
+    """PIT and coverage gates for normalized financial statements (P2-1)."""
+    checks: list[QualityCheck] = []
+
+    required = {"symbol", "report_period", "available_at", "effective_trade_date"}
+    missing = sorted(required - set(df.columns))
+    checks.append(QualityCheck(
+        name="required_columns",
+        passed=not missing,
+        detail=f"缺失字段: {missing}" if missing else "必要字段齐全",
+    ))
+
+    if not missing and len(df):
+        available = pd.to_datetime(df["available_at"], errors="coerce")
+        effective = pd.to_datetime(df["effective_trade_date"], errors="coerce")
+        checks.append(QualityCheck(
+            name="available_date_valid",
+            passed=bool(available.notna().all()),
+            detail=f"缺失公告日 {int(available.isna().sum())} 条",
+        ))
+        strict_later = (effective > available).fillna(False)
+        checks.append(QualityCheck(
+            name="pit_next_trading_day",
+            passed=bool(strict_later.all()),
+            detail=f"生效日未严格晚于公告日 {int((~strict_later).sum())} 条",
+        ))
+        if calendar is not None:
+            allowed = {str(item)[:10] for item in calendar}
+            in_calendar = effective.dt.strftime("%Y-%m-%d").isin(allowed).fillna(False)
+            checks.append(QualityCheck(
+                name="effective_in_calendar",
+                passed=bool(in_calendar.all()),
+                detail=f"非交易日生效 {int((~in_calendar).sum())} 条",
+                severity="warning",
+            ))
+
+    if "report_type" in df.columns and len(df):
+        consolidated = df["report_type"].astype(str).isin({"1", "合并", "合并期末"})
+        checks.append(QualityCheck(
+            name="consolidated_only",
+            passed=bool(consolidated.all()),
+            detail=f"非合并报表 {int((~consolidated).sum())} 条",
+        ))
+
+    core = ["revenue", "net_profit", "ocf", "total_assets", "total_equity"]
+    present = [field for field in core if field in df.columns]
+    if present:
+        coverage = 1.0 - float(df[present].isna().mean().mean())
+        checks.append(QualityCheck(
+            name="core_field_coverage",
+            passed=coverage >= 0.50,
+            detail=f"核心字段覆盖率 {coverage:.1%}",
+            severity="error" if coverage < 0.50 else "warning",
+        ))
+
+    if "update_flag" in df.columns:
+        valid = df["update_flag"].astype(str).isin({"0", "1"})
+        checks.append(QualityCheck(
+            name="update_flag_valid",
+            passed=bool(valid.all()),
+            detail=f"非法 update_flag {int((~valid).sum())} 条",
+        ))
+
+    return QualityReport(asset_id="ds:fin_cn", checks=checks)

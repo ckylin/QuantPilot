@@ -189,7 +189,8 @@ class DatasetDef(_StrictModel):
     description: str = Field(default="", max_length=500)
     universe_ref: str                       # universe asset_id
     factor_refs: list[str]                  # factor asset_id 列表（或 @factor:xxx@ver）
-    label: str = "Ref($close,-2)/Ref($close,-1)-1"
+    # W4: 新数据集默认用后复权收益率；旧数据集在 seed 中显式写回旧口径。
+    label: str = "Ref($adjclose,-2)/Ref($adjclose,-1)-1"
     segments: DataSegment
     # 处理器：alpha158 走 qlib 内置；custom 用 factor_refs 组装
     handler: Literal["alpha158", "custom"] = "custom"
