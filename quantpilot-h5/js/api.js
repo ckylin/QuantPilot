@@ -68,6 +68,11 @@
     datasets: function () { return request('/api/v1/datasets'); },
     models: function () { return request('/api/v1/models'); },
 
+    // 数据状态与手动更新（W1/W7）
+    dataStatus: function () { return request('/api/v1/data/status'); },
+    dataUpdate: function () { return request('/api/v1/data/update', { method: 'POST' }); },
+    lastDataUpdate: function () { return request('/api/v1/data/update/last'); },
+
     // 历史
     strategies: function (favoriteOnly) {
       return request('/api/v1/strategies' + (favoriteOnly ? '?favorite_only=true' : ''));

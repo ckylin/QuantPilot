@@ -377,6 +377,7 @@
       },
       plan: raw.plan || (fallbackCfg && fallbackCfg.plan) || null,
       demo: !!raw._demo,
+      demoReason: raw._demo_reason || (raw._demo ? '后端运行在演示模式，未执行 qlib 回测' : ''),
       created: new Date(),
       favorite: false,
       task_id: raw.task_id,
@@ -762,6 +763,65 @@
     openSheet('#compare-sheet');
   }
 
+  // ---------- 数据状态 ----------
+  function renderDataStatus() {
+    var body = $('#data-status-body');
+    var updateBody = $('#data-update-body');
+    var pill = $('#data-fresh-pill');
+    var banner = $('#data-demo-banner');
+    if (!body || !updateBody || !pill) return;
+
+    if (!window.QPApi || !window.QPApi.enabled()) {
+      if (banner) banner.style.display = 'block';
+      pill.textContent = '未连接';
+      pill.className = 'fresh-pill fresh-unknown';
+      body.innerHTML = '<div class="empty-state">配置后端 API 地址后，这里显示数据末日、快照 ID 与新鲜度。</div>';
+      updateBody.innerHTML = '<div class="empty-state">离线模式无法触发数据更新。</div>';
+      return;
+    }
+
+    if (banner) banner.style.display = 'none';
+    window.QPApi.dataStatus().then(function (s) {
+      if (!s || !s.available) {
+        pill.textContent = '无数据';
+        pill.className = 'fresh-pill fresh-unknown';
+        body.innerHTML = '<div class="empty-state">' + esc((s && s.error) || '数据状态不可用') + '</div>';
+        return;
+      }
+      var fresh = s.freshness || 'unknown';
+      var labels = { fresh: '最新', warn: '偏旧', stale: '过期' };
+      pill.textContent = labels[fresh] || fresh;
+      pill.className = 'fresh-pill fresh-' + fresh;
+      var manifest = s.manifest || {};
+      body.innerHTML = '<div class="data-status-grid">'
+        + '<div class="data-status-item"><span>数据末日</span><strong>' + esc(s.last_trade_date || manifest.last_trade_date || '-') + '</strong></div>'
+        + '<div class="data-status-item"><span>滞后交易日</span><strong>' + esc(s.lag_trading_days == null ? '-' : s.lag_trading_days) + '</strong></div>'
+        + '<div class="data-status-item wide"><span>快照 ID</span><strong class="ellipsis">' + esc(s.snapshot_id || manifest.snapshot_id || '-') + '</strong></div>'
+        + '<div class="data-status-item"><span>标的数</span><strong>' + esc(manifest.instrument_count == null ? '-' : manifest.instrument_count) + '</strong></div>'
+        + '<div class="data-status-item"><span>字段数</span><strong>' + esc((manifest.feature_fields || []).length) + '</strong></div>'
+        + '</div>';
+    }).catch(function (e) {
+      pill.textContent = '未连接';
+      pill.className = 'fresh-pill fresh-unknown';
+      body.innerHTML = '<div class="empty-state">后端未连通：' + esc(e.message || e) + '</div>';
+    });
+
+    window.QPApi.lastDataUpdate().then(function (u) {
+      if (!u || !u.available) {
+        updateBody.innerHTML = '<div class="empty-state">尚无更新记录</div>';
+        return;
+      }
+      updateBody.innerHTML = '<div class="data-update-line">'
+        + '<span class="status-pill ' + (u.success ? 'status-done' : 'status-model') + '">'
+        + (u.success ? '成功' : '失败') + '</span>'
+        + '<span>' + esc(u.snapshot_id || '-') + '</span></div>'
+        + '<p class="data-update-meta">' + esc(u.finished_at || u.started_at || '') + '</p>'
+        + (u.error ? '<p class="data-update-error">' + esc(u.error) + '</p>' : '');
+    }).catch(function () {
+      updateBody.innerHTML = '<div class="empty-state">更新记录不可用</div>';
+    });
+  }
+
   // ---------- 事件绑定 ----------
   function bind() {
     $$('.tab').forEach(function (tab) {
@@ -769,10 +829,23 @@
         var page = tab.dataset.page;
         if (page === 'history') renderHistory();
         if (page === 'factors') renderFactors();
+        if (page === 'data') renderDataStatus();
         go(page);
       });
     });
     $('#tab-create').addEventListener('click', function () { go('home'); $('#intent-input').focus(); });
+
+    var dataBtn = $('#btn-data-update');
+    if (dataBtn) dataBtn.addEventListener('click', function () {
+      if (!window.QPApi || !window.QPApi.enabled()) { toast('离线模式无法更新数据'); return; }
+      dataBtn.disabled = true;
+      window.QPApi.dataUpdate().then(function () {
+        toast('已提交数据更新');
+        setTimeout(renderDataStatus, 1500);
+      }).catch(function (e) {
+        toast('更新失败：' + (e.message || e));
+      }).finally(function () { dataBtn.disabled = false; });
+    });
 
     // 净值周期切换
     $$('#period-switch button').forEach(function (b) {

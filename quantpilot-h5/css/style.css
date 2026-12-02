@@ -609,3 +609,25 @@ body {
   padding: 10px 12px; margin-bottom: 12px;
 }
 
+/* ---- 数据状态页 ---- */
+.data-status-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.data-status-item {
+  background: #f7f9fc; border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 11px; min-width: 0;
+}
+.data-status-item.wide { grid-column: 1 / -1; }
+.data-status-item span { display: block; font-size: 11px; color: var(--ink-2); margin-bottom: 4px; }
+.data-status-item strong { display: block; font-size: 14px; color: var(--ink); word-break: break-all; }
+.data-status-item .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fresh-pill {
+  font-size: 11px; padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--ink-2); background: #f5f7fa;
+}
+.fresh-fresh { color: #0f6e56; background: #e1f5ee; border-color: #9fe1cb; }
+.fresh-warn { color: #854f0b; background: #faeeda; border-color: #fac775; }
+.fresh-stale { color: #a32d2d; background: #fcebeb; border-color: #f7c1c1; }
+.data-update-line { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.data-update-line > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.data-update-meta, .data-update-error { font-size: 11px; color: var(--ink-2); margin: 8px 0 0; }
+.data-update-error { color: #a32d2d; }
+
