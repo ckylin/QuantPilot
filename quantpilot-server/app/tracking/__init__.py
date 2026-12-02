@@ -11,11 +11,13 @@ from app.tracking.engine import (
     EngineUnavailable,
     SignalEngine,
     UnavailableEngine,
+    classify_bar,
     get_signal_engine,
 )
 from app.tracking.repository import (
     MemoryTrackRepository,
     PgTrackRepository,
+    SqlTrackRepository,
     TrackRepository,
 )
 from app.tracking.rules import (
@@ -38,13 +40,14 @@ from app.tracking.service import (
 
 
 def get_track_repository() -> TrackRepository:
-    """有库走 PG，没库走内存（与数据工坊的既有策略一致）。"""
-    from app.core.config import settings
+    """数据库可用走 SQL（SQLite 或 PostgreSQL），否则降级内存。"""
+    from app.db.backend import database_available, get_database
 
-    if settings.database_url:
-        from app.db.session import get_session_factory, init_db
-        init_db()
-        return PgTrackRepository(get_session_factory())
+    if database_available():
+        backend = get_database()
+        if backend is not None:
+            backend.ensure_schema()
+            return SqlTrackRepository(backend.session_factory)
     return _memory_repo()
 
 
@@ -72,6 +75,7 @@ __all__ = [
     "EngineUnavailable",
     "MemoryTrackRepository",
     "PgTrackRepository",
+    "SqlTrackRepository",
     "SignalEngine",
     "TrackError",
     "TrackNotFound",
@@ -85,6 +89,7 @@ __all__ = [
     "default_rules",
     "estimated_verdict_date",
     "evidence_level",
+    "classify_bar",
     "get_signal_engine",
     "get_track_repository",
     "is_rebalance_day",

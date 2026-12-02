@@ -49,6 +49,15 @@ class DayContext:
         return self.bars.get(symbol)
 
 
+def classify_bar(bar: Bar | None) -> str:
+    """区分三种状态：可交易 / 停牌（持仓不动）/ 数据缺失（记 gap）。"""
+    if bar is None:
+        return "gap"
+    if bar.suspended:
+        return "suspended"
+    return "ok"
+
+
 @runtime_checkable
 class SignalEngine(Protocol):
     name: str

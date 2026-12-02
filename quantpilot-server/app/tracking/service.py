@@ -26,6 +26,7 @@ from app.schemas.strategy_spec import StrategySpec
 from app.tracking.engine import (
     Bar,
     DayContext,
+    classify_bar,
     EngineUnavailable,
     SignalEngine,
     get_signal_engine,
@@ -481,7 +482,8 @@ class TrackService:
             bar = ctx.bar(symbol)
             if bar is None:
                 if shares.get(symbol, 0) or desired.get(symbol, 0) > 0:
-                    fills.append({"symbol": symbol, "action": "skip", "reason": "no_bar"})
+                    fills.append({"symbol": symbol, "action": "skip",
+                                  "reason": classify_bar(bar)})
                 continue
             price = bar.open if bar.open > 0 else bar.close
             target_value = desired.get(symbol, 0.0) * equity_prev

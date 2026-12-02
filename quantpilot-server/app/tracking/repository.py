@@ -1,7 +1,7 @@
-"""Track 仓储：PG 实现 + 内存实现（无库/测试用）。
+"""Track 仓储：SQL 实现 + 内存实现（无库/测试用）。
 
-两个实现满足同一个 Protocol，``TrackService`` 不关心背后是 PG 还是内存。
-默认走内存（与 ``QP_DATABASE_URL`` 为空时的既有行为一致），配了库自动落 PG。
+两个实现满足同一个 Protocol，``TrackService`` 不关心背后是 SQLite、PostgreSQL
+还是内存。数据库可用时自动落库，``QP_DATABASE_URL=none`` 时走内存。
 """
 
 from __future__ import annotations
@@ -381,3 +381,7 @@ class MemoryTrackRepository:
             self._navs.clear()
             self._events.clear()
             self._checkpoints.clear()
+
+
+# 方言无关别名（历史名称 PgTrackRepository 保留）
+SqlTrackRepository = PgTrackRepository
