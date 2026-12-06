@@ -151,6 +151,17 @@ def test_api_import_review_publish(api_client):
     assert r.status_code == 200 and r.json()["status"] == "published"
 
 
+def test_api_import_rejects_available_date_same_as_date(api_client):
+    """可用日期列不能就是 date 本身：以前会 500（date 列被重命名后消失）。"""
+    r = api_client.post(
+        "/api/v1/data/imports",
+        files={"file": ("prices.csv", GOOD_CSV, "text/csv")},
+        data={"name": "错列测试", "available_date_field": "date"},
+    )
+    assert r.status_code == 400, r.text
+    assert "可用日期" in r.json()["detail"]
+
+
 def test_api_rejects_bad_status_transition(api_client):
     bid = api_client.post("/api/v1/data/imports",
                           files={"file": ("prices.csv", GOOD_CSV, "text/csv")},

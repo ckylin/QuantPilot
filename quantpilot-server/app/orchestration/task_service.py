@@ -16,6 +16,7 @@ Design decisions:
 
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -40,6 +41,14 @@ from app.orchestration.state_machine import (
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _add_caveat(plan: dict[str, Any] | None, note: str) -> dict[str, Any]:
+    """把一条"我替你做的决定"追加进 plan；没有 plan 时新建一个。"""
+    if plan is None:
+        return {"card": None, "assumptions": [], "caveats": [note]}
+    plan.setdefault("caveats", []).append(note)
+    return plan
 
 
 class TaskService:
@@ -138,15 +147,28 @@ class TaskService:
             # Stage A: 想法 -> Spec
             # 引导式入口（已确认 frame）走确定性编译，不消耗 LLM、不会理解跑偏；
             # 自由输入走 LLM 生成，失败时再退回规则解析。
+            data_last = self._data_last()
             plan: dict[str, Any] | None = None
             if task.get("frame"):
                 spec, plan = self._spec_from_frame(task)
             else:
                 spec, _trace = SpecGenerator(self.provider, self.prompts).generate(
-                    task["intent"], task.get("structured_params") or {}
+                    task["intent"], task.get("structured_params") or {},
+                    data_last=data_last,
                 )
             # 资产引用覆盖：数据工坊数据集 + 模型工坊模型
             self._apply_asset_refs(spec, task)
+            # 等权组合下单票权重 = 1/topk；topk 太小时会突破单票上限。
+            risk_note = self._apply_risk_limits(spec)
+            if risk_note:
+                if plan and plan.get("card"):
+                    plan["card"]["买多少"] = f"{spec.portfolio.topk} 只，等权买入"
+                plan = _add_caveat(plan, risk_note)
+            # LLM 仍可能给出超出数据覆盖的区间（例如写死"今年年底"）。
+            # 截断到行情末日再进沙箱，否则会被新鲜度门禁整条拦掉。
+            clamp_note = self._clamp_spec_to_data_last(spec, data_last)
+            if clamp_note:
+                plan = _add_caveat(plan, clamp_note)
             self.task_repo.update(task_id, {"spec": spec.model_dump(mode="json")})
             self._set_stage(task_id, "running", "spec")
 
@@ -180,6 +202,15 @@ class TaskService:
             # 策略名/类型/参数；执行器可能不返回 spec（如 demo runner），这里补全。
             result["spec"] = spec.model_dump(mode="json")
             result["task_id"] = task_id  # 执行器已注入，这里再确保
+            # 止损触发是"我替你做的决定"，必须让用户看见，不能埋在执行器里。
+            risk_control = result.get("risk_control") or {}
+            if risk_control.get("triggered"):
+                plan = _add_caveat(
+                    plan,
+                    f"回撤止损已触发（{risk_control.get('trigger_date')}）："
+                    f"组合回撤达到 {risk_control.get('max_drawdown', 0):.0%} 后清仓并保持空仓，"
+                    "之后不再交易；指标是止损后的结果。",
+                )
             # 零代码入口：把"我替你做了哪些决定"带给前端展示
             if plan:
                 result["plan"] = plan
@@ -227,11 +258,8 @@ class TaskService:
 
         frame = IntentFrame.model_validate(task["frame"])
         # 回测末日封顶到数据末日：不能排到没有行情的将来日期。
-        from app.data.snapshot import data_last_date
-        data_dir = getattr(self.executor, "data_dir", None)
-        last = data_last_date(data_dir, settings.data_snapshot_path or None)
         compiled = FrameCompiler().compile(
-            frame, intent=task["intent"], data_last=last
+            frame, intent=task["intent"], data_last=self._data_last()
         )
         plan = {
             "card": compiled.card,
@@ -239,6 +267,94 @@ class TaskService:
             "caveats": compiled.caveats,
         }
         return compiled.spec, plan
+
+    def _data_last(self):
+        """行情末日（manifest 优先，缺失返回 None）。"""
+        from app.data.snapshot import data_last_date
+
+        data_dir = getattr(self.executor, "data_dir", None)
+        return data_last_date(data_dir, settings.data_snapshot_path or None)
+
+    @staticmethod
+    def _apply_risk_limits(spec: Any) -> str | None:
+        """单票上限落到 topk：等权时 1/topk 必须 ≤ 上限，否则加持仓数。
+
+        回测模板只做等权，所以用"至少持有 ceil(1/cap) 只"来落实约束；
+        如果标的池容量不够，按容量封顶并在说明里承认可能超限。
+        """
+        caps = [
+            value for value in (
+                spec.portfolio.max_single_weight,
+                spec.risk.max_single_weight,
+            ) if value
+        ]
+        if not caps:
+            return None
+        cap = min(caps)
+        topk = int(spec.portfolio.topk)
+        if topk <= 0 or (1.0 / topk) <= cap + 1e-12:
+            return None
+
+        from app.schemas.strategy_spec import UNIVERSE_CAPACITY
+
+        need = math.ceil(1.0 / cap)
+        if spec.universe.type == "builtin":
+            capacity = UNIVERSE_CAPACITY.get(spec.universe.name or "", 0)
+        else:
+            capacity = len(spec.universe.custom_symbols or [])
+        effective = min(need, capacity) if capacity else need
+        if effective <= topk:
+            return None
+
+        spec.portfolio.topk = effective
+        if spec.portfolio.n_drop is not None and spec.portfolio.n_drop > effective:
+            spec.portfolio.n_drop = effective
+        note = (
+            f"单只权重上限 {cap:.0%} 要求至少持有 {need} 只，"
+            f"已把持仓数由 {topk} 调整为 {effective}"
+        )
+        if capacity and effective < need:
+            note += f"（{spec.universe.name} 容量只有 {capacity}，实际可能超过上限）"
+        return note
+
+    @staticmethod
+    def _clamp_spec_to_data_last(spec: Any, last: Any) -> str | None:
+        """把超出数据覆盖的日期截断到 ``last``，返回给用户看的说明。
+
+        Stage A 的默认区间是"今年年底"，真实数据通常只到最近一个交易日；
+        不截断就会在沙箱前被新鲜度门禁拦下（错误信息对用户也不可操作）。
+        样本区间与模型训练/测试段一并截断，保持 Spec 自洽。
+        """
+        if last is None:
+            return None
+        dr = spec.date_range
+        if dr.end <= last:
+            return None
+        requested = dr.end
+        dr.end = last
+        if dr.start > dr.end:
+            dr.start = dr.end
+        for span in (dr.in_sample, dr.out_sample):
+            if span is None:
+                continue
+            if span.end > last:
+                span.end = last
+            if span.start > span.end:
+                span.start = span.end
+        if spec.signal.type == "model" and spec.signal.model:
+            for name in ("train", "valid", "test"):
+                span = getattr(spec.signal.model.segments, name)
+                if not span:
+                    continue
+                start_d, end_d = span
+                setattr(
+                    spec.signal.model.segments, name,
+                    (min(start_d, last), min(end_d, last)),
+                )
+        return (
+            f"回测区间原定到 {requested.isoformat()}，但行情只覆盖到 "
+            f"{last.isoformat()}，已按数据末日截断"
+        )
 
     def _snapshot_id(self) -> str:
         """Best-effort snapshot id from the executor's data directory."""
@@ -312,10 +428,46 @@ class TaskService:
 
     def list_strategies(self, favorite_only: bool = False) -> list[dict[str, Any]]:
         # 列表不返回大体积 result
-        return [
+        items = [
             {k: v for k, v in s.items() if k != "result"}
             for s in self.strategy_repo.list(favorite_only=favorite_only)
         ]
+        # 进程重启后内存为空，策略历史仍在归档里；只返回内存会让
+        # /strategies 变成"永远为空"，与持久化承诺矛盾。
+        if self.result_archive is not None:
+            try:
+                archived = self.result_archive.list_strategies(
+                    favorite_only=favorite_only
+                )
+            except Exception:  # 归档不可用不应拖垮目录接口
+                archived = []
+            seen = {str(s.get("id")) for s in items}
+            items.extend(a for a in archived if str(a.get("id")) not in seen)
+        if favorite_only:
+            items = [s for s in items if s.get("favorite")]
+        items.sort(key=lambda s: str(s.get("created_at") or ""), reverse=True)
+        return items
 
     def set_favorite(self, strategy_id: str, favorite: bool) -> None:
-        self.strategy_repo.set_favorite(strategy_id, favorite)
+        if self.strategy_repo.get(strategy_id) is not None:
+            self.strategy_repo.set_favorite(strategy_id, favorite)
+            return
+        if self.result_archive is not None:
+            try:
+                if self.result_archive.set_favorite(strategy_id, favorite):
+                    return
+            except Exception:
+                pass
+        raise KeyError(strategy_id)
+
+    def get_strategy(self, strategy_id: str) -> dict[str, Any] | None:
+        """内存优先；重启后回落到持久化归档。"""
+        strategy = self.strategy_repo.get(strategy_id)
+        if strategy is not None:
+            return strategy
+        if self.result_archive is not None:
+            try:
+                return self.result_archive.get_strategy(strategy_id)
+            except Exception:
+                return None
+        return None

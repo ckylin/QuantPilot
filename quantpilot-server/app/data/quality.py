@@ -163,7 +163,9 @@ def check_qlib(provider_uri: str | Path, manifest: dict | None = None,
         max_gap = max(gaps, default=0)
         checks.append(QualityCheck(
             name="calendar_continuity",
-            passed=max_gap <= 10,
+            # A 股春节休市最长 9 个自然日，加上前后周末（尤其 2000 年代初）
+            # 会到 17 天；阈值 10 会把正常长假误报成数据断档。
+            passed=max_gap <= 20,
             detail=f"最大间隔 {max_gap} 天",
             severity="warning",
         ))

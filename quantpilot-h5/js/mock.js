@@ -70,7 +70,7 @@
     for (var b = 1; b < n; b++) {
       var drift = 0.00042;
       var shock = (rnd() - 0.5) * 0.020;
-      var correction = inBear(b) ? -0.0022 : 0;
+      var correction = inBear(b) ? -0.0042 : 0;
       bench.push(Math.max(0.5, bench[b - 1] * (1 + drift + shock + correction)));
     }
 
@@ -88,11 +88,11 @@
       nav.push(Math.max(0.5, nav[s - 1] * (1 + alpha + defense + (bench[s] - bench[s - 1]) * beta)));
     }
 
-    // 归一化到合理的 5 年收益区间（年化约 9%~19%）
-    var targetFinal = 1.55 + (cfg.seed % 7) * 0.075; // 1.55 ~ 2.00（5年）
+    // 归一化到真实量级的 5 年收益区间（年化约 4%~7%），别再画 15% 的饼
+    var targetFinal = 1.22 + (cfg.seed % 7) * 0.03; // 1.22 ~ 1.40（5年）
     var scale = targetFinal / nav[n - 1];
     for (var k = 0; k < n; k++) nav[k] = nav[k] * Math.pow(scale, k / n);
-    var targetBenchFinal = 1.28 + (cfg.seed % 5) * 0.045; // 5年约 6%~10%/年
+    var targetBenchFinal = 1.15 + (cfg.seed % 5) * 0.035; // 5年约 3%~6.5%/年
     var bscale = targetBenchFinal / bench[n - 1];
     for (var k2 = 0; k2 < n; k2++) bench[k2] = bench[k2] * Math.pow(bscale, k2 / n);
 
@@ -157,7 +157,7 @@
       while (used[idx]) idx = (idx + 1) % STOCK_NAMES.length;
       used[idx] = 1;
       var positive = rnd() > 0.35;
-      var ret = positive ? (0.02 + rnd() * 0.14) : -(0.01 + rnd() * 0.09);
+      var ret = positive ? (0.002 + rnd() * 0.018) : -(0.001 + rnd() * 0.012);
       out.push({ name: STOCK_NAMES[idx], ret: ret, amount: Math.round(ret * 1e6) });
     }
     return out.sort(function (a, b) { return b.ret - a.ret; });

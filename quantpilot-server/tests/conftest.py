@@ -17,6 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # configure_database("sqlite://") 指定内存库。
 os.environ["QP_DATABASE_URL"] = "none"
 
+# 测试也不读开发机的真实行情目录：默认引擎必须是"不可用"，否则同一份用例
+# 在装了数据的机器上会走出完全不同的分支。
+os.environ["QP_QLIB_PROVIDER_URI"] = str(
+    Path(__file__).resolve().parent / "__no_such_qlib_data__"
+)
+
 BASE_SPEC = {
     "spec_version": "0.1",
     "meta": {

@@ -14,6 +14,7 @@ from app.tracking.engine import (
     classify_bar,
     get_signal_engine,
 )
+from app.tracking.qlib_engine import QlibLocalEngine, build_local_engine
 from app.tracking.repository import (
     MemoryTrackRepository,
     PgTrackRepository,
@@ -75,6 +76,7 @@ __all__ = [
     "EngineUnavailable",
     "MemoryTrackRepository",
     "PgTrackRepository",
+    "QlibLocalEngine",
     "SqlTrackRepository",
     "SignalEngine",
     "TrackError",

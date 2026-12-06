@@ -10,6 +10,8 @@
     current: null,
     compareSet: [],
     lastResult: null,
+    // 行情末日：确认卡的区间必须以它为准，不能用浏览器本地日期
+    dataLast: null,
     // 确认卡
     confirmFrame: null,
     confirmIntent: '',
@@ -120,7 +122,7 @@
       return;
     }
 
-    var compiled = I().compile(frame);
+    var compiled = I().compile(frame, state.dataLast);
     html += '<p class="confirm-say">' + esc(I().restate(frame)) + '</p>';
     html += '<div class="confirm-card">' + cardRows(compiled.card) + '</div>';
 
@@ -293,7 +295,7 @@
             [{ v: 'week', label: '每周' }, { v: 'month', label: '每月' }, { v: 'day', label: '每天' }], f.rebalance)
         + '<div class="wiz-live"><span>你现在的选择</span><p>' + esc(I().restate(f)) + '</p></div>';
     } else {
-      var compiled = I().compile(f);
+      var compiled = I().compile(f, state.dataLast);
       var html = '<h1 class="wiz-title">就这样？</h1>'
         + '<p class="wiz-sub">点「开始回测」我就按这个跑，全程模拟。</p>'
         + '<p class="confirm-say">' + esc(I().restate(f)) + '</p>';
@@ -425,7 +427,7 @@
 
   /** 唯一执行入口：拿着已确认的语义帧开跑 */
   function runStrategy(frame, intent) {
-    var cfg = I().toCfg(frame, intent);
+    var cfg = I().toCfg(frame, intent, state.dataLast);
     cfg.intent = (intent || frame.restated || '').trim();
     var updateProgress = prepareTaskPage(cfg);
     var submittedFrame = I().clean(frame);
@@ -538,13 +540,18 @@
     var list = $('#contrib-list');
     if (!list) return;
     var items = r.contributions || [];
+    // 后端尚未提供逐股收益贡献时，不展示空卡（否则看起来像页面坏了）。
+    var card = list.closest ? list.closest('.card') : null;
+    if (card) card.style.display = items.length ? '' : 'none';
+    if (!items.length) { list.innerHTML = ''; return; }
+    var maxAbs = items.reduce(function (m, c) { return Math.max(m, Math.abs(c.ret || 0)); }, 0);
     list.innerHTML = items.map(function (c) {
       var up = c.ret >= 0;
-      var w = Math.min(100, Math.abs(c.ret) / 0.15 * 100);
+      var w = maxAbs ? Math.min(100, Math.abs(c.ret) / maxAbs * 100) : 0;
       return '<div class="contrib-row">'
         + '<span class="contrib-name">' + esc(c.name) + '</span>'
         + '<div class="contrib-bar-wrap"><i class="contrib-bar ' + (up ? 'pos' : 'neg') + '" style="width:' + w + '%"></i></div>'
-        + '<span class="contrib-val ' + colorClass(c.ret) + '">' + (up ? '+' : '') + pct(c.ret, 1) + '</span>'
+        + '<span class="contrib-val ' + colorClass(c.ret) + '">' + (up ? '+' : '') + pct(c.ret, 2) + '</span>'
         + '</div>';
     }).join('');
   }
@@ -553,6 +560,9 @@
     var list = $('#holdings-list');
     if (!list) return;
     var items = r.holdings || [];
+    var card = list.closest ? list.closest('.card') : null;
+    if (card) card.style.display = items.length ? '' : 'none';
+    if (!items.length) { list.innerHTML = ''; return; }
     $('#hold-count').textContent = '前 ' + items.length + ' 大';
     list.innerHTML = items.map(function (h) {
       var w = Math.min(100, h.weight / 0.12 * 100);
@@ -618,7 +628,11 @@
 
     var sp = r.split || {};
     var inS = sp.in_sample || {}, outS = sp.out_sample || {};
-    $('#split-metrics').innerHTML =
+    // 没有设置样本内/外区间时不显示 0.0% —— 那会被误读成"两段都不赚钱"。
+    var hasSplit = Object.keys(inS).length > 0 || Object.keys(outS).length > 0;
+    var splitCard = $('#split-metrics').closest ? $('#split-metrics').closest('.card') : null;
+    if (splitCard) splitCard.style.display = hasSplit ? '' : 'none';
+    $('#split-metrics').innerHTML = !hasSplit ? '' :
       '<div class="split-box"><span class="split-label">平时练习 <span class="split-tag">样本内</span></span>'
       + '<div class="split-ret ' + colorClass(inS.annual_return) + '">' + pct(inS.annual_return, 1) + '</div></div>'
       + '<div class="split-box"><span class="split-label">闭卷考试 <span class="split-tag test">样本外</span></span>'
@@ -671,9 +685,11 @@
           var p = x.performance || {};
           var code = (x.asset_id || '').replace('factor:', '');
           var known = MockData.FACTORS.filter(function (f) { return f.code === code; })[0];
+          var hasPerf = p.ir !== null && p.ir !== undefined;
           return {
             name: x.name, code: code, style: known ? known.style : 'momentum',
-            ic: p.ic_mean || 0, ir: p.ir || 0, dir: x.direction || 'desc', tags: x.tags || [],
+            ic: hasPerf ? p.ic_mean : null, ir: hasPerf ? p.ir : null,
+            evaluated: hasPerf, dir: x.direction || 'desc', tags: x.tags || [],
           };
         });
         if (arr.length) paintFactors(list, arr);
@@ -691,7 +707,9 @@
         + '<div class="factor-card-head">'
         + '<span class="factor-rank' + rankCls + '">' + (i + 1) + '</span>'
         + '<div class="factor-title"><strong>' + esc(f.name) + '</strong></div>'
-        + '<span class="factor-ir">历史有效性 <b>' + num(f.ir, 2) + '</b></span>'
+        + (f.evaluated === false
+          ? '<span class="mini-badge">待评测</span>'
+          : '<span class="factor-ir">历史有效性 <b>' + num(f.ir, 2) + '</b></span>')
         + '</div>'
         + '<div class="factor-metrics">'
         + '<div><span>适合</span><b>' + esc((f.tags && f.tags[0]) || '通用') + '</b></div>'
@@ -930,7 +948,17 @@
   }
 
   // ---------- 初始化 ----------
+  function loadDataLast() {
+    if (!window.QPApi || !window.QPApi.enabled()) return;
+    window.QPApi.dataStatus().then(function (s) {
+      if (s && s.available && s.last_trade_date) {
+        state.dataLast = new Date(s.last_trade_date + 'T00:00:00');
+      }
+    }).catch(function () { /* 拿不到就用本地日期，后端仍会按数据末日截断 */ });
+  }
+
   function init() {
+    loadDataLast();
     renderTemplates();
     bind();
     go('home');

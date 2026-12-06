@@ -380,7 +380,7 @@ python -m app.db.cli init-db --seed
 | 改了 JS/CSS 不生效 | 浏览器缓存 | 加/改 `?v=N` 版本号 |
 | **测试卡死不动 / 脏数据** | 开发机 `.env` 指向真实库，测试连了它 | 已修：`tests/conftest.py` 在 import app 前把 `QP_DATABASE_URL` 置为 `none`（内存仓储）。若仍出现，查是否有测试绕过 conftest |
 | 结果页出现"本地演示数据"横幅 | 后端没连上或沙箱不可用 | 按横幅提示排查；**这不是 bug，是故意不静默** |
-| 观察期"跑今天"返回 `ok=false` | 日更行情管道未接入 | 预期行为（P1.6 只有骨架），不是故障 |
+| 观察期"跑今天"返回 `ok=false` | 当天不是交易日 / 行情还没更新到当天 / 策略是模型信号 | 看 `reason`：非交易日与未更新属预期；模型信号暂不支持日更打分 |
 
 > 看容器日志：`podman logs -f quantpilot-pg`；沙箱执行日志在 `sandbox/work/<task_id>/`。
 
@@ -424,13 +424,13 @@ python -m app.db.cli init-db --seed
 
 ```bash
 # 服务端（在 quantpilot-server/ 下，用 .venv 的解释器）
-.venv/Scripts/python -m pytest -q                    # 全量（当前 271 个）
+.venv/Scripts/python -m pytest -q                    # 全量（当前 302 个）
 .venv/Scripts/python -m pytest tests/test_tracking.py -q    # 观察期记账
 .venv/Scripts/python -m pytest tests/test_ast_guard.py -q   # 沙箱静态防护
 .venv/Scripts/python -m pytest tests/test_dependencies.py -q  # 依赖清单完整性
 
 # 前端（在 quantpilot-h5/ 下，零依赖）
-node --test tests/storage.test.js                # 本地历史持久化（10 个）
+node --test tests/storage.test.js tests/data-status.test.js   # 本地历史持久化 + 数据状态（13 个）
 ```
 
 ---

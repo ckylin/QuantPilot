@@ -292,13 +292,13 @@ class SandboxExecutor:
             "series": {"nav": nav, "benchmark_nav": bench, "drawdown": dd},
             "contributions": [
                 {"name": n_, "ret": round(r, 4), "amount": round(r * 1e6)}
-                for n_, r in [("贵州茅台", 0.08), ("宁德时代", 0.05), ("招商银行", 0.03),
-                              ("中芯国际", -0.02), ("五粮液", -0.04)]
+                for n_, r in [("贵州茅台", 0.008), ("宁德时代", 0.005), ("招商银行", 0.003),
+                              ("中芯国际", -0.002), ("五粮液", -0.004)]
             ],
             "holdings": [
                 {"name": n_, "weight": round(w, 3), "ret": round(r, 4)}
-                for n_, w, r in [("贵州茅台", 0.095, 0.02), ("招商银行", 0.088, 0.01),
-                                 ("宁德时代", 0.075, -0.01), ("五粮液", 0.062, 0.015)]
+                for n_, w, r in [("贵州茅台", 0.095, 0.002), ("招商银行", 0.088, 0.001),
+                                 ("宁德时代", 0.075, -0.001), ("五粮液", 0.062, 0.0015)]
             ],
             "split": {
                 "in_sample": {"annual_return": round(ann * 1.1, 4), "sharpe": 2.0},

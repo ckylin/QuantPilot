@@ -33,11 +33,19 @@ def normalize_frame(df: pd.DataFrame, symbol_col: str = "symbol",
     out = df.copy()
     if symbol_col not in out.columns or date_col not in out.columns:
         raise ValueError(f"原始数据须含 {symbol_col} 与 {date_col} 列")
+    if available_date_col:
+        if available_date_col not in out.columns:
+            raise ValueError(f"可用日期列不存在: {available_date_col}")
+        if available_date_col in (date_col, symbol_col):
+            raise ValueError(
+                "可用日期字段不能与交易日期/代码列相同："
+                "它应指向「数据公布/可知晓日」，而不是 date 本身"
+            )
 
     out[symbol_col] = out[symbol_col].map(normalize_symbol)
     out[date_col] = pd.to_datetime(out[date_col], errors="coerce")
 
-    if available_date_col and available_date_col in out.columns:
+    if available_date_col:
         out = pit_align(out, date_col, available_date_col)
 
     out = out.dropna(subset=[symbol_col, date_col])

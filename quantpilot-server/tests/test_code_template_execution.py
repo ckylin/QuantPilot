@@ -100,8 +100,39 @@ def test_runner_produces_standardized_result(base_spec):
 
     payload = json.loads(result_line[len(marker):])
     assert payload["status"] == "done"
-    assert payload["metrics"]["annual_return"] == 0.18
+    # 年化必须是复利口径，且能从净值曲线反推出来
+    nav = payload["series"]["nav"]
+    assert len(nav) > 0
+    years = (pandas.Timestamp(nav[-1]["date"]) - pandas.Timestamp(nav[0]["date"])).days / 365.25
+    expected = nav[-1]["value"] ** (1 / years) - 1
+    assert payload["metrics"]["annual_return"] == pytest.approx(expected, rel=1e-3)
     assert payload["metrics"]["sharpe"] == 1.4
-    assert payload["metrics"]["max_drawdown"] == -0.12
-    assert len(payload["series"]["nav"]) > 0
+    assert payload["metrics"]["max_drawdown"] <= 0
+    assert len(payload["series"]["benchmark_nav"]) == len(nav)
+    assert payload["risk_control"] is None
     assert payload["spec"]["spec_version"] == "0.1"
+
+
+def test_runner_applies_drawdown_guard(base_spec):
+    """配置 risk.max_drawdown 且触线时，必须清仓并停手，而不是只写在报告里。"""
+    spec = StrategySpec.model_validate(base_spec)
+    spec.risk.max_drawdown = 0.005  # 极小阈值，fake 行情必然触发
+    code = CodeGenerator(None, PromptLoader()).render_deterministic(spec)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        (tmp_path / "fake_qlib.py").write_text(FAKE_QLIB, encoding="utf-8")
+        (tmp_path / "solution.py").write_text(code, encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-c", "import fake_qlib; exec(open('solution.py', encoding='utf-8').read())"],
+            cwd=str(tmp_path), capture_output=True, text=True, timeout=30,
+        )
+
+    assert proc.returncode == 0, f"stderr:\n{proc.stderr}"
+    marker = "QUANTPLOT_RESULT:"
+    result_line = next((line for line in proc.stdout.splitlines() if line.startswith(marker)), None)
+    assert result_line is not None, f"未找到结果标记，stdout:\n{proc.stdout}"
+    payload = json.loads(result_line[len(marker):])
+    assert payload["risk_control"]["triggered"] is True
+    assert payload["risk_control"]["trigger_date"]
+    assert payload["holdings"] == []

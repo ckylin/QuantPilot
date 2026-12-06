@@ -339,6 +339,10 @@ class ResultArchive(Protocol):
     def get_result(self, task_id: str) -> dict[str, Any] | None: ...
     def list_by_snapshot(self, snapshot_id: str,
                          limit: int = 50) -> list[dict[str, Any]]: ...
+    def list_strategies(self, favorite_only: bool = False,
+                        limit: int = 200) -> list[dict[str, Any]]: ...
+    def get_strategy(self, strategy_id: str) -> dict[str, Any] | None: ...
+    def set_favorite(self, strategy_id: str, favorite: bool) -> bool: ...
 
 
 def _as_datetime(value: Any) -> datetime | None:
@@ -406,6 +410,46 @@ class PgResultArchive:
                     setattr(result_row, key, value)
             s.commit()
 
+    @staticmethod
+    def _strategy_view(row: StrategyResultRow, *, with_result: bool = False) -> dict[str, Any]:
+        view = {
+            "id": row.strategy_id,
+            "task_id": row.task_id,
+            "name": row.name,
+            "intent": row.intent,
+            "spec": copy.deepcopy(row.spec),
+            "favorite": bool(row.favorite),
+            "created_at": _iso(row.created_at),
+        }
+        if with_result:
+            view["result"] = copy.deepcopy(row.result)
+        return view
+
+    def list_strategies(self, favorite_only: bool = False,
+                        limit: int = 200) -> list[dict[str, Any]]:
+        with self._sf() as s:
+            stmt = select(StrategyResultRow).order_by(
+                StrategyResultRow.created_at.desc()
+            )
+            if favorite_only:
+                stmt = stmt.where(StrategyResultRow.favorite.is_(True))
+            rows = s.scalars(stmt.limit(limit)).all()
+            return [self._strategy_view(r) for r in rows]
+
+    def get_strategy(self, strategy_id: str) -> dict[str, Any] | None:
+        with self._sf() as s:
+            row = s.get(StrategyResultRow, strategy_id)
+            return self._strategy_view(row, with_result=True) if row else None
+
+    def set_favorite(self, strategy_id: str, favorite: bool) -> bool:
+        with self._sf() as s:
+            row = s.get(StrategyResultRow, strategy_id)
+            if row is None:
+                return False
+            row.favorite = bool(favorite)
+            s.commit()
+            return True
+
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         with self._sf() as s:
             row = s.get(TaskRow, task_id)
@@ -449,6 +493,7 @@ class MemoryResultArchive:
     def __init__(self):
         self._tasks: dict[str, dict[str, Any]] = {}
         self._results: dict[str, dict[str, Any]] = {}
+        self._favorites: dict[str, bool] = {}
         self._lock = threading.RLock()
 
     def save(self, task: dict[str, Any], spec: dict[str, Any],
@@ -476,6 +521,52 @@ class MemoryResultArchive:
                 if result.get("data_snapshot_id") == snapshot_id
             ]
             return [copy.deepcopy(item) for item in items[:limit]]
+
+    def _strategy_view(self, task_id: str, result: dict[str, Any],
+                       *, with_result: bool = False) -> dict[str, Any]:
+        spec = copy.deepcopy(result.get("spec") or {})
+        task = self._tasks.get(task_id) or {}
+        strategy_id = str(result.get("strategy_id") or f"STR-{task_id[-6:]}")
+        view = {
+            "id": strategy_id,
+            "task_id": task_id,
+            "name": str((spec.get("meta") or {}).get("name", "")),
+            "intent": str(result.get("intent") or task.get("intent", "")),
+            "spec": spec,
+            "favorite": bool(self._favorites.get(strategy_id, False)),
+            "created_at": task.get("created_at"),
+        }
+        if with_result:
+            view["result"] = copy.deepcopy(result)
+        return view
+
+    def list_strategies(self, favorite_only: bool = False,
+                        limit: int = 200) -> list[dict[str, Any]]:
+        with self._lock:
+            views = [self._strategy_view(tid, r) for tid, r in self._results.items()]
+            if favorite_only:
+                views = [v for v in views if v["favorite"]]
+            views.sort(key=lambda v: str(v.get("created_at") or ""), reverse=True)
+            return views[:limit]
+
+    def get_strategy(self, strategy_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            for task_id, result in self._results.items():
+                view = self._strategy_view(task_id, result, with_result=True)
+                if view["id"] == strategy_id:
+                    return view
+            return None
+
+    def set_favorite(self, strategy_id: str, favorite: bool) -> bool:
+        with self._lock:
+            exists = any(
+                self._strategy_view(tid, r)["id"] == strategy_id
+                for tid, r in self._results.items()
+            )
+            if not exists:
+                return False
+            self._favorites[strategy_id] = bool(favorite)
+            return True
 
 
 # ---------------------------------------------------------------------------

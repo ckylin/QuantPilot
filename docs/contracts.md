@@ -127,6 +127,10 @@
   "contributions": [ ... ],
   "holdings": [ ... ],
   "split": { ... },
+  "risk_control": {             // 配置了 risk.max_drawdown 且触发时才有
+    "max_drawdown": -0.2, "triggered": true, "trigger_date": "2024-01-15",
+    "action": "回撤触线后按当日收盘清仓，之后保持空仓至回测结束", "exit_cost": 0.001
+  },
   "logs_ref": "minio://logs/task-xxx"
 }
 ```
@@ -135,13 +139,15 @@
 
 | 块 | 字段 |
 |---|---|
-| `metrics` | `annual_return` / `sharpe` / `max_drawdown`(负) / `win_rate` / `turnover` / `calmar` / `in_sample` / `out_sample` |
+| `metrics` | `annual_return` / `sharpe` / `max_drawdown`(负) / `win_rate` / `turnover` / `calmar` / `in_sample` / `out_sample`。`annual_return` 是**复利年化（CAGR）**，可由 `series.nav` 末值反推；`max_drawdown` 与 `series.drawdown` 同源 |
 | `series` | `nav` / `benchmark_nav` / `drawdown`，各为 `[{date, value}]`，**降采样 ≤ 500 点** |
 | `contributions` | `[{name, ret, amount}]`，按 `ret` 降序 |
 | `holdings` | `[{name, weight, ret}]`，前 min(topk, 6)，按 `weight` 降序 |
 | `split` | `{in_sample: {...}, out_sample: {...}}` |
 
-**真实区间参考**（H5 mock 按此校准）：年化 11–15%、夏普 1.5–2、回撤 5–9%。
+**绩效不代表预期**：H5 mock 的数值只用于界面占位，与真实回测无关。真实结果以沙箱
+stdout 为准，同一策略可能显著更差（实测示例：沪深300 20日动量 Top20 月频，
+2022-11 ~ 2026-11 年化约 7%、夏普约 0.24、最大回撤约 -68%）。
 
 前端字段映射：`r.metrics.*`→`metrics`、`r.series.nav`→`series.nav`、`r.kind`→`strategy_type`。
 
@@ -247,7 +253,7 @@
   "evidence_level": "L1", "state": "observing" }
 
 // 行情不可用（HTTP 仍 200，ok=false，已写 gap 事件）
-{ "ok": false, "reason": "日更行情管道还没接上…", "consecutive_gaps": 1 }
+{ "ok": false, "reason": "2026-12-05 不是行情日历里的交易日", "consecutive_gaps": 1 }
 ```
 
 | 约定 | 说明 |

@@ -35,18 +35,26 @@ class SpecGenerator:
         self,
         intent: str,
         structured_params: dict[str, Any] | None = None,
+        *,
+        data_last: date | None = None,
     ) -> tuple[StrategySpec, dict[str, Any]]:
         """Compile an intent into a validated Spec.
+
+        ``data_last`` 是行情末日。缺省区间末日本该落在它上面，而不是"今年
+        12-31"：年底提交时后者永远超出数据覆盖，会被新鲜度门禁整条拦下。
+        没有 manifest（离线/测试）时保持旧的"今年年底"行为。
 
         Returns (spec, trace) where trace records attempts and prompt version.
         """
         this_year = date.today().year
+        end = data_last or date(this_year, 12, 31)
+        start_year = max(2000, end.year - 4)
         base_system = self.prompts.system(
             "intent2spec",
             intent=intent,
             structured_params=json.dumps(structured_params or {}, ensure_ascii=False),
             builtin_universes="csi300, csi500, csi1000, all",
-            default_date_range=f"{this_year - 4}-01-01 ~ {this_year}-12-31",
+            default_date_range=f"{start_year}-01-01 ~ {end.isoformat()}",
         )
 
         system = base_system

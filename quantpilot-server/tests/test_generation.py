@@ -79,3 +79,28 @@ def test_prompt_rendering_includes_fewshot_and_operators(base_spec):
     assert "$close" in system
     assert "Ref" in system
     assert "沪深300动量Top20" in system  # from fewshot
+
+
+def test_single_weight_cap_widens_topk(base_spec):
+    """等权 topk=5 + 单票上限 10% 时，必须加到至少 10 只才可能不超限。"""
+    from app.orchestration.task_service import TaskService
+
+    spec = StrategySpec.model_validate(base_spec)
+    spec.portfolio.topk = 5
+    spec.portfolio.n_drop = 1
+    spec.portfolio.max_single_weight = 0.1
+    spec.risk.max_single_weight = 0.1
+
+    note = TaskService._apply_risk_limits(spec)
+    assert spec.portfolio.topk == 10
+    assert note and "10%" in note and "10" in note
+
+
+def test_single_weight_cap_leaves_compliant_topk(base_spec):
+    from app.orchestration.task_service import TaskService
+
+    spec = StrategySpec.model_validate(base_spec)
+    spec.portfolio.topk = 20
+    spec.portfolio.max_single_weight = 0.1
+    assert TaskService._apply_risk_limits(spec) is None
+    assert spec.portfolio.topk == 20

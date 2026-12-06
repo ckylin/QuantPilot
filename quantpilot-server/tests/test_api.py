@@ -92,6 +92,28 @@ def test_strategy_list_and_favorite(client):
     assert any(s["id"] == sid for s in favs)
 
 
+def test_submit_clamps_date_range_to_data_last(tmp_data_dir):
+    """Stage A 默认区间是"今年年底"；超出数据覆盖时应截断而不是让门禁拦下。"""
+    from app.data.snapshot import write_manifest
+
+    write_manifest(tmp_data_dir, source="test")
+    svc = TaskService(
+        provider=OfflineProvider(),
+        executor=SandboxExecutor(
+            runner="fake", fake_runner=fake_runner, data_dir=tmp_data_dir
+        ),
+    )
+    api_deps.set_task_service(svc)
+    client = TestClient(create_app())
+
+    r = client.post("/api/v1/strategies", json={"intent": "动量策略，每月调仓"})
+    task_id = r.json()["task_id"]
+    result = client.get(f"/api/v1/tasks/{task_id}/result").json()
+
+    assert result["spec"]["date_range"]["end"] == "2024-01-03"
+    assert any("截断" in c for c in result["plan"]["caveats"])
+
+
 def test_catalog_endpoints(client):
     factors = client.get("/api/v1/factors").json()
     assert factors["total"] >= 1

@@ -267,9 +267,10 @@ def create_app() -> FastAPI:
     @app.post(f"{API_PREFIX}/strategies/{{strategy_id}}/favorite")
     def set_favorite(strategy_id: str, body: FavoriteBody) -> dict[str, Any]:
         svc = get_task_service()
-        if svc.strategy_repo.get(strategy_id) is None:
+        try:
+            svc.set_favorite(strategy_id, body.favorite)
+        except KeyError:
             raise HTTPException(404, "策略不存在")
-        svc.set_favorite(strategy_id, body.favorite)
         return {"id": strategy_id, "favorite": body.favorite}
 
     # ---- 策略观察期（Track）：回测之后每天跑的那条链路 ----
@@ -279,7 +280,7 @@ def create_app() -> FastAPI:
         spec = body.spec
         backtest = body.backtest
         if spec is None:
-            strategy = get_task_service().strategy_repo.get(body.strategy_id or "")
+            strategy = get_task_service().get_strategy(body.strategy_id or "")
             if strategy is None:
                 raise HTTPException(404, "策略不存在")
             spec = strategy.get("spec")

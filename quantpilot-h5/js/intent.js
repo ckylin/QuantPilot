@@ -262,7 +262,7 @@
   }
 
   // ---------- 编译：IntentFrame → 用户可见的参数卡 ----------
-  function compile(frame) {
+  function compile(frame, today) {
     if (!frame.styles || !frame.styles.length) return null;
     var assumptions = [];
     var caveats = [];
@@ -277,7 +277,7 @@
     if (!frame.rebalance) assumptions.push('你没说多久换一次，我按' + REBALANCE_CN[rebalance] + '换');
 
     var risk = frame.risk_level || DEFAULT_RISK;
-    var range = dateRange();
+    var range = dateRange(today);
     assumptions.push('回测区间用最近 ' + BACKTEST_YEARS + ' 年（' + range.start + ' ~ ' + range.end + '）');
 
     frame.styles.forEach(function (s) {
@@ -301,8 +301,8 @@
   }
 
   /** 编译结果 → demo 生成器 / 进度页所需的扁平 cfg */
-  function toCfg(frame, intent) {
-    var compiled = compile(frame);
+  function toCfg(frame, intent, today) {
+    var compiled = compile(frame, today);
     var universe = UNIVERSE_CN[frame.universe || 'csi300'];
     var freq = frame.rebalance === 'week' ? '每周' : frame.rebalance === 'day' ? '每天' : '每月';
     var isModel = !!frame.need_model || (frame.styles || []).indexOf('model') >= 0;

@@ -41,6 +41,15 @@ def test_pg_archive_roundtrip() -> None:
         assert archive.get_task("task-1")["status"] == "succeeded"
         assert archive.get_result("task-1")["data_snapshot_id"] == "snap-1"
         assert len(archive.list_by_snapshot("snap-1")) == 1
+
+        # 重启后 /strategies 依赖归档：列表、详情、收藏都要能读回
+        strategies = archive.list_strategies()
+        assert [s["name"] for s in strategies] == ["测试策略"]
+        sid = strategies[0]["id"]
+        assert archive.set_favorite(sid, True) is True
+        assert archive.list_strategies(favorite_only=True)[0]["id"] == sid
+        detail = archive.get_strategy(sid)
+        assert detail is not None and detail["spec"]["meta"]["name"] == "测试策略"
     finally:
         reset_database()
 
@@ -85,5 +94,14 @@ def test_api_falls_back_to_archive_after_restart() -> None:
     assert client.get("/api/v1/tasks/task-old").json()["status"] == "succeeded"
     assert client.get("/api/v1/tasks/task-old/result").json()["data_snapshot_id"] == "snap-old"
     assert client.get("/api/v1/results/by-snapshot/snap-old").json()["total"] == 1
+
+    # 内存仓储为空，但历史策略必须从归档里读回来
+    listed = client.get("/api/v1/strategies").json()
+    assert listed["total"] == 1
+    archived_id = listed["items"][0]["id"]
+    assert client.post(f"/api/v1/strategies/{archived_id}/favorite",
+                       json={"favorite": True}).status_code == 200
+    assert client.get("/api/v1/strategies",
+                      params={"favorite_only": True}).json()["total"] == 1
 
     reset_factories()

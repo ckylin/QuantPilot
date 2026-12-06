@@ -90,5 +90,18 @@ DEFAULT_UNAVAILABLE_REASON = (
 
 
 def get_signal_engine() -> SignalEngine:
-    """引擎工厂。P2.0 接入增量行情后，这里换成 qlib 实现即可。"""
+    """引擎工厂：本地有 qlib 数据就用它，否则明确报不可用。
+
+    观察期每天只读少量标的，不需要起沙箱容器；模型信号暂不支持，
+    由引擎自己抛 ``EngineUnavailable`` 写进 journal。
+    """
+    from pathlib import Path
+
+    from app.core.config import settings
+
+    provider = Path(settings.qlib_provider_uri or "")
+    if (provider / "calendars" / "day.txt").is_file() and (provider / "features").is_dir():
+        from app.tracking.qlib_engine import build_local_engine
+
+        return build_local_engine(provider, settings.data_snapshot_path or None)
     return UnavailableEngine(DEFAULT_UNAVAILABLE_REASON)

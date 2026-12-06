@@ -2,7 +2,7 @@
 
 **一句话愿景：让不懂量化的人，也能用一句话把想法变成可验证的策略。**
 
-> 状态：Phase 1.6 策略观察期（后端骨架完成，271 个测试通过）　更新：2026-12-02
+> 状态：Phase 1.6 策略观察期（后端骨架完成，302 个测试通过）　更新：2026-12-06
 > 模拟盘项目，仅做回测与研究，**不涉及实盘、不构成投资建议**。
 
 ## 项目结构
@@ -17,12 +17,12 @@ QuantPilot/
 │   │   ├── services/intent/ # 零代码意图层：中文想法 → IntentFrame → Spec
 │   │   ├── data/            # 数据工坊 DataFoundry
 │   │   ├── models/          # 模型工坊 Model Zoo
-│   │   ├── tracking/        # 策略观察期 Track（日更信号 + 纸面记账）
+│   │   ├── tracking/        # 策略观察期 Track（日更行情 + 表达式打分 + 纸面记账）
 │   │   └── services/executor/ # 沙箱执行器
 │   ├── prompts/             # Prompt 模板 + few-shot + 代码模板
 │   ├── sandbox/             # Containerfile + podman 脚本 + 数据
 │   ├── scripts/             # pg.sh 等本地运维脚本
-│   └── tests/               # 271 个测试
+│   └── tests/               # 302 个测试
 ├── quantpilot-h5/           # H5 唯一客户端（原生 JS，离线可用，Phase 3 转 PWA）
 │   └── js/intent.js         # 前端同构语义层：模板/向导/一句话 → IntentFrame
 └── docs/                    # 设计 / 使用 / 部署 / 契约 / 数据库对接
@@ -48,7 +48,7 @@ QuantPilot/
 ```bash
 cd quantpilot-server
 python -m venv .venv && .venv/Scripts/python -m pip install -r requirements.txt   # 首次
-.venv/Scripts/python -m pytest tests/ -q        # 271 个测试
+.venv/Scripts/python -m pytest tests/ -q        # 302 个测试
 ```
 
 > 必须用 `.venv` 里的解释器：裸 `python` 可能指向系统 3.14，
@@ -75,6 +75,8 @@ powershell -ExecutionPolicy Bypass -File sandbox\run_acceptance.ps1      # 10 �
 - ✅ H5 三入口：模板卡 / 三问向导 / 「我理解成了这样」确认卡，统一收敛到 IntentFrame
 - ✅ 可加到手机主屏（PWA manifest + 图标 + standalone 适配）；**不做原生 App，H5 即客户端**
 - ✅ 失败不静默：mock 结果一律挂「不是真实回测」横幅并说明原因
+- ✅ 观察期日更：本地 qlib 二进制引擎提供行情 + 表达式打分，真正按天纸面记账
+- ✅ 回测口径：复利年化、逐股收益贡献、单票权重上限、回撤止损
 - ⏳ Phase 0 遗留：10 条验收样例真实成功率验证
 - ⏳ Phase 1.5：Admin 后台、因子在线评测回填、资产权限
 
